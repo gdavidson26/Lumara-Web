@@ -1,0 +1,30 @@
+//! Top-level screens, one module per route.
+
+pub mod about;
+pub mod about_updates;
+pub mod accounts;
+pub mod admin;
+pub mod bookmarks_row;
+pub mod connect;
+pub mod details;
+pub mod discover;
+pub mod home;
+pub mod household;
+pub mod library;
+pub mod list_rows;
+pub mod livetv;
+pub mod music;
+pub mod notices;
+pub mod pick;
+pub mod pin;
+pub mod player;
+pub mod privacy;
+pub mod requests;
+pub mod search;
+pub mod settings;
+pub mod settings_list;
+pub mod signin;
+pub mod spotlight;
+pub mod tag;
+pub mod taste_rows;
+pub mod title_lists;
