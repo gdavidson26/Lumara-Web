@@ -184,14 +184,14 @@ fn ListHeader(item: MediaItem, titles: Vec<MediaItem>, count_line: Option<String
                 if let Some(o) = item.overview.clone() { p { class: "lm-overview lm-clamp-3", "{o}" } }
                 div { class: "lm-form-actions",
                     if playable {
-                        Button { id: "details-play-all", primary: true, icon: Some(Icon::Play), label: t("lists.play_all").to_string(),
+                        Button { id: "details-play-all", group: crate::focus::ACTIONS.to_string(), primary: true, icon: Some(Icon::Play), label: t("lists.play_all").to_string(),
                             onactivate: move |_| queue.play(play_titles.clone(), false) }
-                        IconButton { id: "details-shuffle", icon: Icon::Shuffle, label: t("lists.shuffle").to_string(),
+                        IconButton { id: "details-shuffle", group: crate::focus::ACTIONS.to_string(), icon: Icon::Shuffle, label: t("lists.shuffle").to_string(),
                             onactivate: move |_| queue.play(shuffle_titles.clone(), true) }
                     }
-                    IconButton { id: "details-primary", icon: if favorite { Icon::HeartFilled } else { Icon::Heart },
+                    IconButton { id: "details-primary", group: crate::focus::ACTIONS.to_string(), icon: if favorite { Icon::HeartFilled } else { Icon::Heart },
                         label: fav_label, pressed: favorite, onactivate: toggle_favorite }
-                    IconButton { id: "details-more", icon: Icon::More, label: t("details.more").to_string(),
+                    IconButton { id: "details-more", group: crate::focus::ACTIONS.to_string(), icon: Icon::More, label: t("details.more").to_string(),
                         onactivate: move |_| actions.open(menu_item.clone()) }
                 }
             }

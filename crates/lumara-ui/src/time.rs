@@ -147,6 +147,12 @@ pub fn now_unix() -> i64 {
     }
 }
 
+/// What the clock on the wall will say in `seconds` (0 for now), in the
+/// device's 12- or 24-hour format. `None` where the time zone isn't known.
+pub fn clock_in(seconds: i64) -> Option<String> {
+    local_hm().map(|_| local_clock(now_unix() + seconds))
+}
+
 /// Local wall-clock "HH:MM" for Unix seconds (guide times). Falls back to
 /// UTC where the time zone isn't known (native shells, until Phase 7).
 pub fn local_clock(unix: i64) -> String {
@@ -297,21 +303,40 @@ pub fn today_days() -> i64 {
     }
 }
 
-/// The local date (days since 1970-01-01) and "HH:MM" of a UTC timestamp
-/// ("2026-10-20T03:00:00Z"). Falls back to the UTC date and time.
-pub fn local_day_and_clock(iso: &str) -> Option<(i64, String)> {
+/// When something happens on the local calendar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalMoment {
+    /// Days since 1970-01-01.
+    pub day: i64,
+    /// Minutes after midnight, for sorting: the clock text doesn't sort
+    /// ("10:00 PM" comes before "9:00 PM").
+    pub minute: u32,
+    /// The time in the device's 12- or 24-hour format.
+    pub clock: String,
+}
+
+/// The local date and time of a UTC timestamp ("2026-10-20T03:00:00Z").
+/// Falls back to the UTC date and time.
+pub fn local_moment(iso: &str) -> Option<LocalMoment> {
     #[cfg(target_arch = "wasm32")]
     {
         let plain = format!("{}Z", iso.get(..19).unwrap_or(iso));
         let d = js_sys::Date::new(&js_sys::JsString::from(plain.as_str()).into());
         if !d.get_time().is_nan() {
-            return Some((
-                days_from_civil(d.get_full_year() as i32, d.get_month() + 1, d.get_date()),
-                format!("{:02}:{:02}", d.get_hours(), d.get_minutes()),
-            ));
+            return Some(LocalMoment {
+                day: days_from_civil(d.get_full_year() as i32, d.get_month() + 1, d.get_date()),
+                minute: d.get_hours() * 60 + d.get_minutes(),
+                clock: local_clock((d.get_time() / 1000.0) as i64),
+            });
         }
     }
-    Some((days_of_ymd(iso)?, iso.get(11..16)?.to_string()))
+    let clock = iso.get(11..16)?;
+    let (h, m) = clock.split_once(':')?;
+    Some(LocalMoment {
+        day: days_of_ymd(iso)?,
+        minute: h.parse::<u32>().ok()? * 60 + m.parse::<u32>().ok()?,
+        clock: clock.to_string(),
+    })
 }
 
 /// "Wed 21 Oct" for days since 1970-01-01; "Today" and "Tomorrow" nearby.

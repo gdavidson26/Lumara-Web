@@ -1,6 +1,6 @@
 # Lumara Terms of Use
 
-**Effective date:** {{EFFECTIVE_DATE}}
+**Effective date:** December 25, 2026
 
 Lumara is a free, open-source project made and maintained by one independent developer (the
 "Lumara project", "we"). There's no company behind it.
@@ -46,7 +46,8 @@ Lumara's public channels:
 
 - the **source repository** ([gdavidson26/Lumara](https://github.com/gdavidson26/Lumara), once
   it's public), including its issues, pull requests, discussions and security advisories;
-- each app's **release repository** on GitHub, with its release downloads. For Lumara Web and
+- each app's **release repository** on GitHub, with its release downloads. For Lumara Web that's
+  [gdavidson26/Lumara-Web](https://github.com/gdavidson26/Lumara-Web), which also holds its source. For
   the Jellyfin Companion plugin that's [gdavidson26/Lumara-Companion-Jellyfin](https://github.com/gdavidson26/Lumara-Companion-Jellyfin), which also holds the plugin's source and
   the plugin manifest Jellyfin servers install from;
 - the package feeds we publish for installers such as the LG Homebrew Channel;
@@ -165,7 +166,8 @@ inclusion in Lumara or the Companion plugins) work like this:
 
 - Official builds are published only on Lumara's GitHub release repositories and the app store
   listings we control. For the Jellyfin Companion plugin and the Lumara Web files that come
-  with it, that's [gdavidson26/Lumara-Companion-Jellyfin](https://github.com/gdavidson26/Lumara-Companion-Jellyfin) and its plugin manifest. Release files come with SHA-256
+  with it, that's [gdavidson26/Lumara-Companion-Jellyfin](https://github.com/gdavidson26/Lumara-Companion-Jellyfin) and its plugin manifest;
+  Lumara Web on its own is at [gdavidson26/Lumara-Web](https://github.com/gdavidson26/Lumara-Web). Release files come with SHA-256
   checksums. Please check them, especially if you got a file from somewhere else.
 - You may share release files under the MPL (or, for the Jellyfin Companion plugin, the GPL),
   including the source they're built from. Please point people to the official release page

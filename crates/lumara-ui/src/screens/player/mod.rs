@@ -29,7 +29,7 @@ use lumara_core::playback::{
     PlayMethod, ProgressEvent, ProgressReport, StreamKind, seconds_to_ticks,
 };
 use lumara_platform::fonts::LoadedFont;
-use lumara_platform::player::{PgsRenderer, PlayerLibraries, VideoSource};
+use lumara_platform::player::{PlayerLibraries, VideoSource};
 use lumara_playback::ass::Track;
 use lumara_playback::{Rung, StreamTarget};
 
@@ -81,6 +81,10 @@ pub(crate) fn libraries() -> PlayerLibraries {
 const REPORT_EVERY: u32 = 10;
 /// Seconds without progress before a direct play is retried as a stream.
 const STALL_SECONDS: u32 = 10;
+/// Subtitles usually arrive at once; only say they're loading after this.
+const SUBS_SLOW: Duration = Duration::from_millis(1500);
+/// How long the notes about loading subtitles stay up: a sentence to read.
+const SUBS_NOTE: Duration = Duration::from_secs(4);
 
 /// Route component. Moving to the next episode reuses this route with a new
 /// id; rendering the screen as a one-item keyed list makes Dioxus replace it
@@ -151,6 +155,7 @@ fn PlayerScreen(id: String, start: u64) -> Element {
         bar_h: Signal::new(0.0),
         pause_idle: Signal::new(false),
         pause_screen: app.flag("playback.pause_screen", true),
+        subs_loading: Signal::new(false),
         toast: Signal::new(None),
         volume: Signal::new(start_volume(&app)),
         muted: Signal::new(false),
@@ -169,7 +174,8 @@ fn PlayerScreen(id: String, start: u64) -> Element {
         ..
     } = ctl;
     let mut cues = use_signal(Vec::<Cue>::new);
-    let mut pgs = use_signal(|| None::<PgsRenderer>);
+    // Counts subtitle choices, so a slow reply to an earlier one is dropped.
+    let mut subs_turn = use_hook(|| CopyValue::new(0_u64));
     let mut ass = use_signal(|| None::<Rc<Track>>);
     // Fonts attached to the video, loaded once for its first styled track.
     let mut fonts = use_signal(Vec::<LoadedFont>::new);
@@ -327,23 +333,42 @@ fn PlayerScreen(id: String, start: u64) -> Element {
             _ => (None, None, String::new()),
         };
         let v = video.read().clone();
-        if let Some(r) = pgs.write().take() {
-            r.dispose();
+        if let Some(v) = v.as_ref() {
+            v.detach_pgs();
         }
         cues.set(Vec::new());
         ass.set(None);
+        let mut loading = ctl.subs_loading;
+        loading.set(false);
+        let turn = {
+            let mut t = subs_turn.write();
+            *t += 1;
+            *t
+        };
+        let current = move || *subs_turn.peek() == turn;
         let (Some(stream), Some(v)) = (chosen, v) else {
             return;
         };
         let Some(rel) = stream.delivery_url.clone() else {
             return;
         };
+        loading.set(true);
+        spawn(async move {
+            crate::time::sleep(SUBS_SLOW).await;
+            if current() && *loading.peek() {
+                ctl.flash_for(t("player.subtitles_loading").to_string(), SUBS_NOTE);
+            }
+        });
         spawn(async move {
             let Some(server) = conn.server() else { return };
             if styled_subs
                 && styled::is_styled(&stream)
                 && let Some(track) = styled::load_track(&*server, &rel, &stream.codec).await
             {
+                if !current() {
+                    return;
+                }
+                loading.set(false);
                 let wanted = track.script().font_names();
                 ass.set(Some(Rc::new(track)));
                 if !*fonts_requested.peek()
@@ -354,16 +379,33 @@ fn PlayerScreen(id: String, start: u64) -> Element {
                 }
                 return;
             }
-            if stream.is_text {
+            // The styled file above may have taken a while to fail.
+            if !current() {
+                return;
+            }
+            let loaded = if stream.is_text {
                 // Ask for WebVTT whatever the source format: the server
                 // converts SRT and ASS on the fly, and that's what we draw.
-                if let Ok(text) = server.subtitle_text(&session::as_vtt(&rel)).await {
-                    cues.set(subtitles::parse_vtt(&text));
+                match server.subtitle_text(&session::as_vtt(&rel)).await {
+                    Ok(text) if current() => {
+                        cues.set(subtitles::parse_vtt(&text));
+                        true
+                    }
+                    other => other.is_ok(),
                 }
-            } else if stream.codec == "pgssub"
-                && let Ok(r) = v.attach_pgs(&server.absolute_url(&rel), &libraries()).await
-            {
-                pgs.set(Some(r));
+            } else if stream.codec == "pgssub" {
+                v.attach_pgs(&server.absolute_url(&rel), &libraries())
+                    .await
+                    .is_ok()
+            } else {
+                // Other picture formats are part of the video (burned in).
+                true
+            };
+            if current() {
+                loading.set(false);
+                if !loaded {
+                    ctl.flash_for(t("player.subtitles_failed").to_string(), SUBS_NOTE);
+                }
             }
         });
     });
@@ -433,8 +475,8 @@ fn PlayerScreen(id: String, start: u64) -> Element {
         if let Some(v) = video.peek().as_ref() {
             v.leave_fullscreen();
         }
-        if let Some(r) = pgs.write().take() {
-            r.dispose();
+        if let Some(v) = video.peek().as_ref() {
+            v.detach_pgs();
         }
         for f in fonts.write().drain(..) {
             f.remove();

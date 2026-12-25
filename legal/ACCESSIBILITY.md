@@ -1,6 +1,6 @@
 # Lumara Accessibility Statement
 
-**Statement date:** {{EFFECTIVE_DATE}}
+**Statement date:** December 25, 2026
 
 Lumara is a free, open-source project made and maintained by one independent developer (the
 "Lumara project", "we"). There's no company behind it.

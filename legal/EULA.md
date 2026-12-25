@@ -1,6 +1,6 @@
 # Lumara End User License Agreement
 
-**Effective date:** {{EFFECTIVE_DATE}}
+**Effective date:** December 25, 2026
 
 Lumara is a free, open-source project made and maintained by one independent developer (the
 "Lumara project", "we"). There's no company behind it.
@@ -46,7 +46,7 @@ builds. You can still use the source code under the MPL (see
 - **"Lumara Web"** means the version of Lumara that runs in a web browser, served by a
   Jellyfin server through the Jellyfin Companion plugin.
 - **"Official build"** means a build published by us on a Lumara release page on GitHub
-  (for Lumara Web and the Jellyfin plugin,
+  (for Lumara Web, [gdavidson26/Lumara-Web](https://github.com/gdavidson26/Lumara-Web); for the Jellyfin plugin,
   [gdavidson26/Lumara-Companion-Jellyfin](https://github.com/gdavidson26/Lumara-Companion-Jellyfin)),
   through an app store listing we control, or as the Lumara Web files included in an official
   release of the Jellyfin Companion plugin.
@@ -82,7 +82,8 @@ The GPL, not this agreement, governs it, including its own disclaimer of warrant
 limitation of liability (GPL sections 15 and 16).
 
 **Lumara Web is a separate program** under the MPL. It ships next to the plugin as separate
-files with its own license file, and is never compiled into or linked with the plugin. Anyone
+files with its own license file, and is never compiled into or linked with the plugin. Its
+source code is published at [gdavidson26/Lumara-Web](https://github.com/gdavidson26/Lumara-Web). Anyone
 may copy, change and serve those files under the MPL; a changed version needs its own name.
 This agreement applies to Lumara Web from official plugin releases the same way as to the
 other official builds.

@@ -131,6 +131,17 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("player.subtitles_now", "Subtitles: {label}"),
     ("player.audio_now", "Audio: {label}"),
     ("player.subtitles_off", "Off"),
+    (
+        "player.subtitles_loading",
+        "Loading subtitles. Large files can take a minute.",
+    ),
+    ("player.subtitles_loading_short", "Loading"),
+    (
+        "player.subtitles_failed",
+        "These subtitles couldn't be loaded.",
+    ),
+    ("player.track_forced", "Forced"),
+    ("player.track_external", "External"),
     ("player.muted", "Muted"),
     ("player.mute", "Mute"),
     ("player.unmute", "Unmute"),

@@ -53,18 +53,19 @@ pub fn ReachBanner() -> Element {
     }
     let online = *health.online.read();
     let text = if online {
-        format!(
-            "{} {}",
-            t("fault.unreachable_banner").replace("{server}", &server_name()),
-            retry_line(*health.retry_in.read())
-        )
+        t("fault.unreachable_banner").replace("{server}", &server_name())
     } else {
         t("fault.offline_banner").to_string()
     };
     rsx! {
         div { class: "lm-notice lm-fault-banner", role: "status",
             span { class: "lm-notice-icon", IconView { icon: Icon::Info } }
-            span { class: "lm-notice-text", "{text}" }
+            span { class: "lm-notice-text",
+                "{text}"
+                // The countdown is for the eye: read aloud every second it
+                // would talk over everything else.
+                if online { span { "aria-live": "off", " {retry_line(*health.retry_in.read())}" } }
+            }
             if online {
                 Focusable { id: "fault-try-now", class: "lm-notice-action", label: t("fault.try_now").to_string(),
                     onactivate: move |_| health.try_now(),
@@ -99,7 +100,7 @@ pub fn ServerDown() -> Element {
         section { class: "lm-form lm-glass lm-locked", role: "alert",
             h1 { class: "lm-ellipsis", "{title}" }
             p { class: "lm-form-intro", "{body}" }
-            p { class: "lm-hint", role: "status", "{retry_line(*health.retry_in.read())}" }
+            p { class: "lm-hint", "aria-live": "off", "{retry_line(*health.retry_in.read())}" }
             div { class: "lm-form-actions",
                 Button { id: "fault-retry", primary: true, label: t("fault.try_again").to_string(),
                     onactivate: move |_| health.try_now() }

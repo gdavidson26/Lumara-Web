@@ -439,7 +439,7 @@ pub fn MediaCard(
     };
     let menu = consume_context::<crate::item_actions::ItemActions>();
     let menu_item = item.clone();
-    let progress = item.user.progress_percent;
+    let progress = shown_progress(item.user.progress_percent, item.user.played);
     let played = item.user.played;
     let unwatched = item
         .user
@@ -505,6 +505,12 @@ pub fn MediaCard(
     }
 }
 
+/// How much of the progress bar to draw. A watched title has its check mark, so
+/// a full bar says nothing more; one being watched again keeps its bar.
+fn shown_progress(percent: Option<f64>, played: bool) -> Option<f64> {
+    percent.filter(|p| *p > 0.0 && !(played && *p >= 99.0))
+}
+
 /// A library tile (wide card) that opens the library.
 #[component]
 pub fn LibraryCard(library: Library, group: String) -> Element {
@@ -541,6 +547,15 @@ pub fn hero_images(item: &MediaItem) -> (Option<String>, Option<String>, Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watched_titles_have_no_full_bar() {
+        assert_eq!(shown_progress(Some(100.0), true), None);
+        assert_eq!(shown_progress(Some(40.0), true), Some(40.0));
+        assert_eq!(shown_progress(Some(40.0), false), Some(40.0));
+        assert_eq!(shown_progress(Some(0.0), false), None);
+        assert_eq!(shown_progress(None, false), None);
+    }
 
     #[test]
     fn image_quality_settings() {

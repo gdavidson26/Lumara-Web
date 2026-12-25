@@ -85,12 +85,12 @@ pub fn AlbumPage(album: MediaItem) -> Element {
             }
             if !meta.is_empty() { p { class: "lm-meta", "{meta.join(\" \u{00b7} \")}" } }
             div { class: "lm-form-actions",
-                Button { id: "details-play-all", primary: true, icon: Some(Icon::Play), label: t("lists.play_all").to_string(),
+                Button { id: "details-play-all", group: crate::focus::ACTIONS.to_string(), primary: true, icon: Some(Icon::Play), label: t("lists.play_all").to_string(),
                     onactivate: move |_| queue.play(play_list.clone(), false) }
-                IconButton { id: "details-shuffle", icon: Icon::Shuffle, label: t("lists.shuffle").to_string(),
+                IconButton { id: "details-shuffle", group: crate::focus::ACTIONS.to_string(), icon: Icon::Shuffle, label: t("lists.shuffle").to_string(),
                     onactivate: move |_| queue.play(shuffle_list.clone(), true) }
                 FavoriteButton { item: album.clone() }
-                IconButton { id: "details-more", icon: Icon::More, label: t("details.more").to_string(),
+                IconButton { id: "details-more", group: crate::focus::ACTIONS.to_string(), icon: Icon::More, label: t("details.more").to_string(),
                     onactivate: move |_| actions.open(menu_item.clone()) }
             }
         }
@@ -200,12 +200,12 @@ pub fn ArtistPage(artist: MediaItem) -> Element {
                 }
             }
             div { class: "lm-form-actions",
-                Button { id: "details-play-all", primary: true, icon: Some(Icon::Play), label: t("lists.play_all").to_string(),
+                Button { id: "details-play-all", group: crate::focus::ACTIONS.to_string(), primary: true, icon: Some(Icon::Play), label: t("lists.play_all").to_string(),
                     onactivate: move |_| play.call(false) }
-                IconButton { id: "details-shuffle", icon: Icon::Shuffle, label: t("lists.shuffle").to_string(),
+                IconButton { id: "details-shuffle", group: crate::focus::ACTIONS.to_string(), icon: Icon::Shuffle, label: t("lists.shuffle").to_string(),
                     onactivate: move |_| play.call(true) }
                 FavoriteButton { item: artist.clone() }
-                IconButton { id: "details-more", icon: Icon::More, label: t("details.more").to_string(),
+                IconButton { id: "details-more", group: crate::focus::ACTIONS.to_string(), icon: Icon::More, label: t("details.more").to_string(),
                     onactivate: move |_| actions.open(menu_item.clone()) }
             }
         }
@@ -247,7 +247,7 @@ fn FavoriteButton(item: MediaItem) -> Element {
     })
     .to_string();
     rsx! {
-        IconButton { id: "details-favorite", icon: if favorite { Icon::HeartFilled } else { Icon::Heart }, label, pressed: favorite,
+        IconButton { id: "details-favorite", group: crate::focus::ACTIONS.to_string(), icon: if favorite { Icon::HeartFilled } else { Icon::Heart }, label, pressed: favorite,
             onactivate: move |_| {
                 let id = item.id.clone();
                 let server = conn.server();

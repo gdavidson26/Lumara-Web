@@ -230,7 +230,18 @@ fn MenuButton(
                     let f = focus.clone();
                     spawn(async move {
                         crate::time::sleep(Duration::from_millis(32)).await;
-                        f.focus_first_in_group("player-menu");
+                        // Track lists open on the track in use.
+                        let in_use = match menu {
+                            Menu::Subtitles => *ctl.subtitle.peek(),
+                            Menu::Audio => match ctl.prepared.peek().as_ref() {
+                                Some(Ok(p)) => p.audio,
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if !in_use.is_some_and(|i| f.focus(&format!("player-track-{i}"))) {
+                            f.focus_first_in_group("player-menu");
+                        }
                     });
                 }
                 ctl.poke();
@@ -550,10 +561,13 @@ fn TrackItem(
     let label = stream.label();
     let mut detail = Vec::new();
     if stream.is_forced {
-        detail.push("Forced".to_string());
+        detail.push(t("player.track_forced"));
     }
     if stream.is_external {
-        detail.push("External".to_string());
+        detail.push(t("player.track_external"));
+    }
+    if selected && kind == StreamKind::Subtitle && (ctl.subs_loading)() {
+        detail.push(t("player.subtitles_loading_short"));
     }
     let detail = detail.join(" · ");
     rsx! {
@@ -785,11 +799,8 @@ pub fn PauseScreen(prepared: Prepared, remaining: f64) -> Element {
     let subtitle = subtitle.filter(|_| item.kind == ItemKind::Episode);
     let meta = crate::screens::home::meta_line(&item);
     // When it would end if playback resumed now, in the clock's format.
-    let ends = crate::time::local_hm().map(|(h, m)| {
-        let total = h * 60 + m + (remaining / 60.0).round() as u32;
-        let (eh, em) = ((total / 60) % 24, total % 60);
-        t("player.ends_at").replace("{t}", &format!("{eh}:{em:02}"))
-    });
+    let ends = crate::time::clock_in(remaining.round() as i64)
+        .map(|clock| t("player.ends_at").replace("{t}", &clock));
     let mut how = vec![t(rung_key(prepared.plan.rung)).to_string()];
     how.extend(crate::screens::details::format_badges(
         &prepared.source.streams,

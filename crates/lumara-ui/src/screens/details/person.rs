@@ -96,7 +96,7 @@ pub fn PersonPage(person: MediaItem) -> Element {
                     }
                 }
                 div { class: "lm-form-actions",
-                    IconButton { id: "details-primary", icon: if favorite { Icon::HeartFilled } else { Icon::Heart },
+                    IconButton { id: "details-primary", group: crate::focus::ACTIONS.to_string(), icon: if favorite { Icon::HeartFilled } else { Icon::Heart },
                         label: fav_label, pressed: favorite, onactivate: toggle_favorite }
                 }
             }

@@ -28,6 +28,27 @@ use dioxus::prelude::*;
 
 use engine::{Candidate, Direction, Rect};
 
+/// Group of the main buttons on a title, album or person page.
+pub const ACTIONS: &str = "details-actions";
+
+/// Focus groups that are always one line across the screen (see the engine's
+/// module notes). Rows of cards announce themselves instead, through
+/// [`use_focus_line`], because their names come from the content.
+const LINES: &[&str] = &[
+    "nav",
+    "hero",
+    ACTIONS,
+    "details-tags",
+    "title-companies",
+    "seasons",
+    "browse-tools",
+    "alpha",
+    "admin-tabs",
+    "music-tabs",
+    "requests-tabs",
+    "livetv-tabs",
+];
+
 /// One registered focusable element.
 struct Entry {
     mounted: Rc<MountedData>,
@@ -42,6 +63,9 @@ struct Inner {
     current: Option<String>,
     /// Last focused element id per group, for "remember position in rows".
     memory: HashMap<String, String>,
+    /// Rows of cards on screen, by group, with how many are mounted: while a
+    /// row's placeholders give way to its cards, two exist for a moment.
+    rows: HashMap<String, u32>,
     /// Debug info about the last move, shown by the dev panel's focus debugger.
     last_move: Option<String>,
     /// Last pointer position in *screen* coordinates (see `pointer_moved`).
@@ -91,6 +115,30 @@ impl FocusManager {
                 text_input,
             },
         );
+    }
+
+    /// Whether `group` reads as one line across the screen.
+    fn is_line(&self, group: &str) -> bool {
+        LINES.contains(&group) || self.0.borrow().rows.contains_key(group)
+    }
+
+    fn add_row(&self, group: &str) {
+        *self
+            .0
+            .borrow_mut()
+            .rows
+            .entry(group.to_string())
+            .or_default() += 1;
+    }
+
+    fn remove_row(&self, group: &str) {
+        let mut inner = self.0.borrow_mut();
+        if let Some(n) = inner.rows.get_mut(group) {
+            *n -= 1;
+            if *n == 0 {
+                inner.rows.remove(group);
+            }
+        }
     }
 
     /// Whether the focused element is a text field. The global key handler
@@ -368,13 +416,20 @@ impl FocusManager {
             })
             .collect();
         let memory = self.0.borrow().memory.clone();
-        let choice = engine::next(from, group.as_deref(), dir, &candidates, |g| {
-            if remember {
-                memory.get(g).map(String::as_str)
-            } else {
-                None
-            }
-        });
+        let choice = engine::next(
+            from,
+            group.as_deref(),
+            dir,
+            &candidates,
+            |g| {
+                if remember {
+                    memory.get(g).map(String::as_str)
+                } else {
+                    None
+                }
+            },
+            |g| self.is_line(g),
+        );
 
         let target = match choice {
             Some(ch) => {
@@ -441,6 +496,17 @@ impl FocusManager {
 
 fn to_rect<U>(r: EuclidRect<f64, U>) -> Rect {
     Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height)
+}
+
+/// Marks `group` as one line across the screen for as long as the calling
+/// component is on it, so arrow keys treat a row of cards as a row.
+pub fn use_focus_line(group: &str) {
+    let focus = use_focus();
+    let group = use_hook(|| {
+        focus.add_row(group);
+        group.to_string()
+    });
+    use_drop(move || focus.remove_row(&group));
 }
 
 /// Returns the app's [`FocusManager`].

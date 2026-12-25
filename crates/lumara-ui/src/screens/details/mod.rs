@@ -130,6 +130,14 @@ fn DetailsScreen(id: String) -> Element {
         backdrop.url.set(own_backdrop);
     }
     let (mut back, back_hash, logo) = hero_images(&item);
+    // Episodes and seasons borrow their show's logo, which says nothing about
+    // which one this is: their own title goes under it.
+    let own_logo = item.logo.as_ref().is_none_or(|l| l.item_id == item.id);
+    let series_name = item
+        .episode
+        .as_ref()
+        .map(|e| e.series_name.clone())
+        .unwrap_or_default();
     // Spoiler Guard: an unwatched episode's own art is blurred and its
     // summary hidden until the viewer asks for it (see `media::spoiler_guarded`).
     let guarded = spoiler_guarded(&item) && !revealed();
@@ -228,7 +236,12 @@ fn DetailsScreen(id: String) -> Element {
             }
             div { class: "lm-details-body",
                 if let Some(l) = logo {
-                    img { class: "lm-logo", src: "{l}", alt: "{item.title}" }
+                    if own_logo {
+                        h1 { class: "lm-logo-title", img { class: "lm-logo", src: "{l}", alt: "{item.title}" } }
+                    } else {
+                        img { class: "lm-logo", src: "{l}", alt: "{series_name}" }
+                        h1 { class: "lm-details-name lm-clamp-2", title: "{item.title}", "{item.title}" }
+                    }
                 } else {
                     // Very long titles are clamped (the full title stays in the tooltip).
                     h1 { class: "lm-spotlight-title lm-clamp-3", title: "{item.title}", "{item.title}" }
@@ -279,38 +292,38 @@ fn DetailsScreen(id: String) -> Element {
                     div { class: "lm-form-actions",
                         match resume {
                             Some(at) => rsx! {
-                                Button { id: "details-primary", primary: true,
+                                Button { id: "details-primary", group: crate::focus::ACTIONS.to_string(), primary: true,
                                     label: t("details.resume").replace("{t}", &crate::screens::player::session::format_time(at as f64)),
                                     onactivate: move |_| queue.play_item(play_item.clone(), at) }
-                                Button { id: "details-from-start", label: t("details.from_start").to_string(),
+                                Button { id: "details-from-start", group: crate::focus::ACTIONS.to_string(), label: t("details.from_start").to_string(),
                                     onactivate: move |_| queue.play_item(start_item.clone(), 0) }
                             },
                             None => rsx! {
-                                Button { id: "details-primary", primary: true, label: t("details.play").to_string(),
+                                Button { id: "details-primary", group: crate::focus::ACTIONS.to_string(), primary: true, label: t("details.play").to_string(),
                                     onactivate: move |_| queue.play_item(play_item.clone(), 0) }
                             },
                         }
-                        Button { id: "details-watched", label: watched_label.clone(), onactivate: move |_| toggle_watched.call(()) }
-                        IconButton { id: "details-favorite", icon: if favorite { Icon::HeartFilled } else { Icon::Heart }, label: fav_label.clone(),
+                        Button { id: "details-watched", group: crate::focus::ACTIONS.to_string(), label: watched_label.clone(), onactivate: move |_| toggle_watched.call(()) }
+                        IconButton { id: "details-favorite", group: crate::focus::ACTIONS.to_string(), icon: if favorite { Icon::HeartFilled } else { Icon::Heart }, label: fav_label.clone(),
                             pressed: favorite, onactivate: move |_| toggle_favorite.call(()) }
                         requests::WatchButton { item: item.clone() }
-                        IconButton { id: "details-more", icon: Icon::More, label: t("details.more").to_string(), onactivate: move |_| open_menu.call(()) }
+                        IconButton { id: "details-more", group: crate::focus::ACTIONS.to_string(), icon: Icon::More, label: t("details.more").to_string(), onactivate: move |_| open_menu.call(()) }
                     }
                 } else if is_series {
                     div { class: "lm-form-actions",
-                        Button { id: "details-primary", label: t("details.episodes").to_string(), primary: true,
+                        Button { id: "details-primary", group: crate::focus::ACTIONS.to_string(), label: t("details.episodes").to_string(), primary: true,
                             onactivate: move |_| { focus.focus_first_in_group("seasons"); } }
-                        Button { id: "details-watched", label: watched_label.clone(), onactivate: move |_| toggle_watched.call(()) }
-                        IconButton { id: "details-favorite", icon: if favorite { Icon::HeartFilled } else { Icon::Heart }, label: fav_label.clone(),
+                        Button { id: "details-watched", group: crate::focus::ACTIONS.to_string(), label: watched_label.clone(), onactivate: move |_| toggle_watched.call(()) }
+                        IconButton { id: "details-favorite", group: crate::focus::ACTIONS.to_string(), icon: if favorite { Icon::HeartFilled } else { Icon::Heart }, label: fav_label.clone(),
                             pressed: favorite, onactivate: move |_| toggle_favorite.call(()) }
                         requests::WatchButton { item: item.clone() }
-                        IconButton { id: "details-more", icon: Icon::More, label: t("details.more").to_string(), onactivate: move |_| open_menu.call(()) }
+                        IconButton { id: "details-more", group: crate::focus::ACTIONS.to_string(), icon: Icon::More, label: t("details.more").to_string(), onactivate: move |_| open_menu.call(()) }
                     }
                 } else {
                     div { class: "lm-form-actions",
-                        IconButton { id: "details-primary", icon: if favorite { Icon::HeartFilled } else { Icon::Heart }, label: fav_label.clone(),
+                        IconButton { id: "details-primary", group: crate::focus::ACTIONS.to_string(), icon: if favorite { Icon::HeartFilled } else { Icon::Heart }, label: fav_label.clone(),
                             pressed: favorite, onactivate: move |_| toggle_favorite.call(()) }
-                        IconButton { id: "details-more", icon: Icon::More, label: t("details.more").to_string(), onactivate: move |_| open_menu.call(()) }
+                        IconButton { id: "details-more", group: crate::focus::ACTIONS.to_string(), icon: Icon::More, label: t("details.more").to_string(), onactivate: move |_| open_menu.call(()) }
                     }
                 }
                 if playable { versions::VersionPicker { item: item.clone() } }

@@ -65,21 +65,6 @@ impl PartialEq for Video {
     }
 }
 
-/// A PGS subtitle renderer attached to a video. Dispose it when switching
-/// tracks or leaving the player.
-pub struct PgsRenderer {
-    #[cfg(target_arch = "wasm32")]
-    inner: wasm_bindgen::JsValue,
-}
-
-impl PgsRenderer {
-    /// Removes the renderer and its canvas.
-    pub fn dispose(self) {
-        #[cfg(target_arch = "wasm32")]
-        web::lm_pgs_dispose(&self.inner);
-    }
-}
-
 #[cfg(target_arch = "wasm32")]
 impl Video {
     /// Wraps a mounted `<video>` element. Returns `None` for anything else.
@@ -233,16 +218,18 @@ impl Video {
     }
 
     /// Attaches a PGS renderer for an image subtitle file.
-    pub async fn attach_pgs(
-        &self,
-        url: &str,
-        libs: &PlayerLibraries,
-    ) -> Result<PgsRenderer, String> {
+    pub async fn attach_pgs(&self, url: &str, libs: &PlayerLibraries) -> Result<(), String> {
         let p = web::lm_pgs(&self.el, url, &libs.pgs_module, &libs.pgs_worker);
         wasm_bindgen_futures::JsFuture::from(p)
             .await
-            .map(|inner| PgsRenderer { inner })
+            .map(|_| ())
             .map_err(js_message)
+    }
+
+    /// Removes the PGS renderer and its canvas, including one whose file is
+    /// still loading. Does nothing when there is none.
+    pub fn detach_pgs(&self) {
+        web::lm_pgs_clear(&self.el);
     }
 }
 
@@ -294,13 +281,10 @@ impl Video {
     }
     pub fn enter_fullscreen(&self) {}
     pub fn leave_fullscreen(&self) {}
-    pub async fn attach_pgs(
-        &self,
-        _url: &str,
-        _libs: &PlayerLibraries,
-    ) -> Result<PgsRenderer, String> {
+    pub async fn attach_pgs(&self, _url: &str, _libs: &PlayerLibraries) -> Result<(), String> {
         Err("no video element outside a browser".into())
     }
+    pub fn detach_pgs(&self) {}
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -331,6 +315,21 @@ export function lm_detach(video) {
   if (video.__lmHls) { video.__lmHls.destroy(); video.__lmHls = null; }
   video.removeAttribute('data-lm-error');
   if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
+}
+
+// When Jellyfin copies an HDR or Dolby Vision picture as it is, its playlist
+// also offers the same video converted to SDR H.264, marked with
+// AllowVideoStreamCopy=false (DynamicHlsHelper, "SDR ... for backward
+// compatibility"). Both claim the same bitrate, so hls.js took whichever came
+// first: the converted one, which costs the server a full conversion and the
+// viewer the HDR. hls.js has already dropped streams this browser can't decode,
+// so when the original is still listed, the converted ones go.
+export function lm_keep_original(hls) {
+  const converted = (l) => /[?&]allowvideostreamcopy=false/i.test(l.uri || '');
+  if (!hls.levels.some((l) => !converted(l))) return;
+  for (let i = hls.levels.length - 1; i >= 0; i--) {
+    if (converted(hls.levels[i])) hls.removeLevel(i);
+  }
 }
 
 export async function lm_attach(video, url, isHls, hlsModule, hlsWorker, start) {
@@ -370,7 +369,7 @@ export async function lm_attach(video, url, isHls, hlsModule, hlsWorker, start) 
     let recovered = false;
     await new Promise((resolve, reject) => {
       let ready = false;
-      hls.on(HlsClass.Events.MANIFEST_PARSED, () => { ready = true; resolve(); });
+      hls.on(HlsClass.Events.MANIFEST_PARSED, () => { lm_keep_original(hls); ready = true; resolve(); });
       hls.on(HlsClass.Events.ERROR, (_e, data) => {
         if (!data.fatal) return;
         // One media-error recovery attempt, as hls.js recommends, then give up.
@@ -400,11 +399,27 @@ export async function lm_attach(video, url, isHls, hlsModule, hlsWorker, start) 
   });
 }
 
+// Picture subtitles: at most one renderer per video, owned here on the element
+// rather than by the caller. libpgs draws while the file is still arriving, and
+// the server can take over a minute to pull a track out of a large file, so
+// "loaded" is far too late to learn there's something to remove: turning
+// subtitles off during that time used to leave them on screen. Each clear
+// starts a new turn, so a load that was overtaken never attaches.
+export function lm_pgs_clear(video) {
+  video.__lmPgsTurn = (video.__lmPgsTurn || 0) + 1;
+  const r = video.__lmPgs;
+  video.__lmPgs = null;
+  if (r) r.dispose();
+}
+
 export async function lm_pgs(video, url, pgsModule, pgsWorker) {
+  lm_pgs_clear(video);
+  const turn = video.__lmPgsTurn;
   if (!PgsClass) PgsClass = (await import(pgsModule)).PgsRenderer;
+  if (video.__lmPgsTurn !== turn) return;
   const r = new PgsClass({ workerUrl: pgsWorker, video, subUrl: url });
+  video.__lmPgs = r;
   await r.ready;
-  return r;
 }
 
 // mode 0 = toggle, 1 = enter, 2 = leave. Safari before 16.4 (and iPadOS)
@@ -450,9 +465,6 @@ export function lm_pip_active(video) {
   return document.pictureInPictureElement === video;
 }
 
-export function lm_pgs_dispose(r) {
-  if (r && r.dispose) r.dispose();
-}
 "#)]
     extern "C" {
         pub fn lm_attach(
@@ -474,6 +486,6 @@ export function lm_pgs_dispose(r) {
             pgs_module: &str,
             pgs_worker: &str,
         ) -> js_sys::Promise;
-        pub fn lm_pgs_dispose(renderer: &JsValue);
+        pub fn lm_pgs_clear(video: &web_sys::HtmlVideoElement);
     }
 }

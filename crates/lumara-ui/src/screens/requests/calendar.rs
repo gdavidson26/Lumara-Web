@@ -61,7 +61,9 @@ fn more_label(n: usize) -> String {
 #[derive(Debug, Clone, PartialEq)]
 struct Placed {
     day: i64,
-    /// "20:00", or empty for date-only releases.
+    /// Minutes after midnight, for sorting; 0 for date-only releases.
+    minute: u32,
+    /// "8:00 PM" or "20:00", or empty for date-only releases.
     clock: String,
     entry: CalendarEntry,
 }
@@ -74,20 +76,28 @@ fn place(entries: Vec<CalendarEntry>) -> Vec<Placed> {
             if e.all_day {
                 Some(Placed {
                     day: crate::time::days_of_ymd(&e.date)?,
+                    minute: 0,
                     clock: String::new(),
                     entry: e,
                 })
             } else {
-                let (day, clock) = crate::time::local_day_and_clock(&e.date)?;
+                let at = crate::time::local_moment(&e.date)?;
                 Some(Placed {
-                    day,
-                    clock,
+                    day: at.day,
+                    minute: at.minute,
+                    clock: at.clock,
                     entry: e,
                 })
             }
         })
         .collect();
-    out.sort_by(|a, b| (a.day, &a.clock, &a.entry.title).cmp(&(b.day, &b.clock, &b.entry.title)));
+    // Date-only releases first, then by time.
+    out.sort_by(|a, b| {
+        let key = |p: &Placed| (p.day, !p.clock.is_empty(), p.minute);
+        key(a)
+            .cmp(&key(b))
+            .then_with(|| a.entry.title.cmp(&b.entry.title))
+    });
     out
 }
 
@@ -403,6 +413,24 @@ mod tests {
         let placed = place(vec![entry("2026-10-20T00:00:00Z", true)]);
         assert_eq!(placed[0].day, days_from_civil(2026, 10, 20));
         assert!(placed[0].clock.is_empty());
+    }
+
+    #[test]
+    fn a_day_runs_from_all_day_releases_to_the_evening() {
+        let placed = place(vec![
+            entry("2026-10-20T22:00:00Z", false),
+            entry("2026-10-20T09:00:00Z", false),
+            entry("2026-10-20T00:00:00Z", true),
+            entry("2026-10-20T00:30:00Z", false),
+        ]);
+        let minutes: Vec<_> = placed
+            .iter()
+            .map(|p| (p.clock.is_empty(), p.minute))
+            .collect();
+        assert_eq!(
+            minutes,
+            [(true, 0), (false, 30), (false, 540), (false, 1320)]
+        );
     }
 
     #[test]

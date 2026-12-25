@@ -63,8 +63,10 @@
   --lm-bg-rgb: 11, 12, 16;
   --lm-surface-rgb: 26, 28, 34;
   --lm-text: #f4f2ee;
-  --lm-text-2: rgba(244, 242, 238, 0.68);
-  --lm-text-3: rgba(244, 242, 238, 0.46);
+  --lm-text-2: rgba(244, 242, 238, 0.74);
+  /* Help text, dates and other small print: 5:1 or better on every surface
+     here, and in the other themes (WCAG AA asks for 4.5:1). */
+  --lm-text-3: rgba(244, 242, 238, 0.56);
   --lm-line: rgba(255, 255, 255, 0.09);
   --lm-skeleton: rgba(255, 255, 255, 0.06);
   --lm-edge-light: rgba(255, 255, 255, 0.14);
@@ -78,8 +80,8 @@
   --lm-bg-rgb: 0, 0, 0;
   --lm-surface-rgb: 16, 16, 18;
   --lm-text: #f4f2ee;
-  --lm-text-2: rgba(244, 242, 238, 0.66);
-  --lm-text-3: rgba(244, 242, 238, 0.44);
+  --lm-text-2: rgba(244, 242, 238, 0.72);
+  --lm-text-3: rgba(244, 242, 238, 0.56);
   --lm-line: rgba(255, 255, 255, 0.08);
   --lm-skeleton: rgba(255, 255, 255, 0.05);
   --lm-edge-light: rgba(255, 255, 255, 0.12);
@@ -92,8 +94,8 @@
   --lm-bg-rgb: 238, 236, 231;
   --lm-surface-rgb: 255, 255, 255;
   --lm-text: #16171b;
-  --lm-text-2: rgba(22, 23, 27, 0.66);
-  --lm-text-3: rgba(22, 23, 27, 0.46);
+  --lm-text-2: rgba(22, 23, 27, 0.78);
+  --lm-text-3: rgba(22, 23, 27, 0.66);
   --lm-line: rgba(0, 0, 0, 0.08);
   --lm-skeleton: rgba(0, 0, 0, 0.06);
   --lm-edge-light: rgba(255, 255, 255, 0.7);
@@ -281,7 +283,7 @@ body {
 }
 .lm-hero h1 { margin: 0 0 var(--lm-s3); font-size: var(--lm-t-display); font-weight: 650; line-height: 1.1; letter-spacing: -0.01em; }
 .lm-hero p { margin: 0 0 var(--lm-s5); color: var(--lm-text-2); font-size: var(--lm-t-head); max-width: 28rem; }
-.lm-hero .lm-button { margin-right: var(--lm-s3); }
+.lm-hero .lm-button { margin: 0 var(--lm-s3) var(--lm-s2) 0; }
 
 .lm-row { margin-bottom: var(--lm-s6); }
 .lm-row-title { margin: 0 0 var(--lm-s3); font-size: var(--lm-t-head); font-weight: 600; color: var(--lm-text); }
@@ -529,7 +531,7 @@ body {
   [data-form="desktop"] .lm-section-link { flex: 0 0 auto; width: auto; margin: 0 var(--lm-s1) 0 0; white-space: nowrap; }
   [data-form="desktop"] .lm-brand { display: none; }
   [data-form="desktop"] .lm-clock { display: none; }
-  [data-form="desktop"] .lm-account-chip span:not(.lm-avatar) { display: none; }
+  [data-form="desktop"] .lm-account-name { display: none; }
   [data-form="desktop"] .lm-account-chip .lm-avatar { margin-right: 0; }
 }
 
@@ -556,10 +558,23 @@ body {
 [data-form="touch"] .lm-topbar { margin-bottom: var(--lm-s4); }
 [data-form="touch"] .lm-brand, [data-form="touch"] .lm-clock { display: none; }
 /* Just the avatar in the account chip; the name is in its label. */
-[data-form="touch"] .lm-account-chip span:not(.lm-avatar) { display: none; }
+[data-form="touch"] .lm-account-name { display: none; }
 /* The name is hidden, so the avatar drops the gap kept for it and sits centered. */
 [data-form="touch"] .lm-account-chip .lm-avatar { margin-right: 0; }
 [data-form="touch"] .lm-account-chip { padding: var(--lm-s1); }
+/* Signed out there's no picture, so the words stay. */
+.lm-account-signin { white-space: nowrap; }
+[data-form="touch"] .lm-account-signin { padding: 0 var(--lm-s3); }
+/* Everything tappable is at least 44px tall; the round accent colors get
+   their room from padding, so they still look their size. */
+[data-form="touch"] .lm-select, [data-form="touch"] .lm-choice-pill, [data-form="touch"] .lm-chip-toggle,
+[data-form="touch"] .lm-toolbar .lm-button, [data-form="touch"] .lm-link[role="button"], [data-form="touch"] .lm-tag-link {
+  display: inline-flex; align-items: center; min-height: 2.75rem; box-sizing: border-box;
+}
+[data-form="touch"] .lm-alpha-letter { min-width: 2.25rem; height: 2.75rem; line-height: 2.75rem; }
+[data-form="touch"] .lm-swatches { flex-wrap: wrap; }
+[data-form="touch"] .lm-swatch-button { margin: 0; padding: 0.75rem; }
+[data-form="touch"] .lm-range { height: 2.75rem; }
 [data-form="touch"] .lm-nav-item { padding: var(--lm-s2) var(--lm-s2); margin: 0; min-height: 2.75rem; display: flex; align-items: center; flex: 0 0 auto; }
 /* Phones: the nav may shrink (and scroll sideways as a last resort) but the
    account button always stays whole at the right; admins get a fourth item. */
@@ -712,6 +727,10 @@ body {
 [data-form="touch"][data-theme="light"] .lm-spotlight-shade { background: rgba(238,236,231,0.8); }
 .lm-spotlight-body { position: relative; max-width: 30rem; }
 .lm-logo { display: block; max-width: 20rem; max-height: 7rem; margin-bottom: var(--lm-s4); object-fit: contain; object-position: left bottom; }
+/* The logo is the page's heading. */
+.lm-logo-title { margin: 0; line-height: 0; }
+/* An episode or season under its show's logo. */
+.lm-details-name { margin: 0 0 var(--lm-s2); font-size: var(--lm-t-title); font-weight: 650; line-height: 1.2; }
 .lm-spotlight-title { margin: 0 0 var(--lm-s3); font-size: var(--lm-t-display); font-weight: 650; line-height: 1.05; }
 .lm-meta { margin: 0 0 var(--lm-s3); color: var(--lm-text-2); font-size: var(--lm-t-body); }
 .lm-overview { margin: 0 0 var(--lm-s5); color: var(--lm-text-2); font-size: var(--lm-t-body); max-width: 30rem; white-space: pre-line; }
@@ -747,6 +766,22 @@ body {
 .lm-grid { display: flex; flex-wrap: wrap; margin: 0 calc(-1 * var(--lm-s2)); }
 .lm-grid-cell { padding: var(--lm-s2) var(--lm-s2) var(--lm-s4); }
 .lm-grid-cell .lm-card { margin-right: 0; }
+/* Phones and tablets: as many equal columns as fit, so the grid fills the
+   width instead of leaving a strip at the side. */
+[data-form="touch"] .lm-grid-cell { box-sizing: border-box; width: 33.333%; }
+[data-form="touch"] .lm-grid-landscape .lm-grid-cell { width: 50%; }
+[data-form="touch"] .lm-grid-cell .lm-card { width: 100%; }
+@media (min-width: 30rem) {
+  [data-form="touch"] .lm-grid-cell { width: 25%; }
+}
+@media (min-width: 40rem) {
+  [data-form="touch"] .lm-grid-cell { width: 16.666%; }
+  [data-form="touch"] .lm-grid-landscape .lm-grid-cell { width: 33.333%; }
+}
+@media (min-width: 60rem) {
+  [data-form="touch"] .lm-grid-cell { width: 12.5%; }
+  [data-form="touch"] .lm-grid-landscape .lm-grid-cell { width: 25%; }
+}
 
 /* Forms (connect, sign in, accounts). */
 .lm-form { max-width: 30rem; margin: var(--lm-s5) auto; padding: var(--lm-s6); }
@@ -984,16 +1019,16 @@ body {
 .lm-reasons li + li { margin-top: var(--lm-s1); }
 
 /* Skip and up-next sit just above the control bar (its measured height is
-   --lm-bar-h), and drop to the corner when the controls hide. */
+   --lm-bar-h) and stay there when the controls hide: moving the pointer brings
+   the controls back, and a button that then jumped out from under it made the
+   click land on whatever took its place. */
 .lm-skip { position: absolute; right: var(--lm-safe-x); bottom: calc(var(--lm-safe-y) + var(--lm-bar-h, 8rem) + var(--lm-s3)); z-index: 2; }
-.lm-player[data-controls="hidden"] .lm-skip { bottom: var(--lm-safe-y); }
 .lm-upnext {
   position: absolute; right: var(--lm-safe-x); bottom: calc(var(--lm-safe-y) + var(--lm-bar-h, 8rem) + var(--lm-s3));
   width: 19rem; padding: var(--lm-s4) var(--lm-s5);
   z-index: 2;
   animation: lm-panel-in var(--lm-d-med) var(--lm-ease-move);
 }
-.lm-player[data-controls="hidden"] .lm-upnext { bottom: var(--lm-safe-y); }
 /* 16:9 still of the next episode (padding box: no aspect-ratio on Chromium 68). */
 .lm-upnext-still {
   position: relative; padding-top: 56.25%; margin-bottom: var(--lm-s3);
@@ -1258,6 +1293,7 @@ body {
    in Chromium 68, so spacing is margins throughout. */
 .lm-detail-section { margin-bottom: var(--lm-s6); max-width: 46rem; }
 .lm-hint { margin: var(--lm-s3) 0 0; color: var(--lm-text-3); font-size: var(--lm-t-small); }
+.lm-discover > .lm-hint { margin: 0 0 var(--lm-s5); }
 
 /* Bookmark chips: the time (and note) plays from there; the cross removes. */
 .lm-chips { display: flex; flex-wrap: wrap; }
@@ -1975,7 +2011,7 @@ body {
 .lm-cal-day { margin-bottom: var(--lm-s4); }
 .lm-cal-day-title { margin: var(--lm-s4) 0 var(--lm-s1); font-size: var(--lm-t-body); font-weight: 650; color: var(--lm-text-2); }
 .lm-cal-day-title[data-today="true"] { color: var(--lm-accent); }
-.lm-cal-time { flex: 0 0 auto; width: 3.6rem; margin-right: var(--lm-s2); color: var(--lm-text-2); font-size: var(--lm-t-small); }
+.lm-cal-time { flex: 0 0 auto; width: 4rem; margin-right: var(--lm-s2); color: var(--lm-text-2); font-size: var(--lm-t-small); }
 .lm-cal-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-gap: var(--lm-s2); }
 .lm-cal-col { min-width: 0; padding: var(--lm-s2); border-radius: var(--lm-r-m); background: rgba(var(--lm-surface-rgb), 0.35); min-height: 10rem; }
 /* Today: a tint and an accent date, not a border (a border reads as focus). */
@@ -2098,6 +2134,8 @@ body {
 }
 /* Buttons along the top of the player: the label goes below them. */
 .lm-player-top [data-tooltip]::after { bottom: auto; top: 100%; margin: var(--lm-s2) 0 0; transform-origin: 50% 0; }
+/* Buttons under a title's details: below them too, clear of the text above. */
+.lm-form-actions [data-tooltip]::after { bottom: auto; top: 100%; margin: var(--lm-s2) 0 0; transform-origin: 50% 0; }
 /* The last button on the right edge: align the label to its right side so it
    stays on screen. */
 .lm-player-group:last-child > [data-tooltip]:last-child::after { left: auto; right: 0; transform: none; transform-origin: 100% 100%; }

@@ -172,35 +172,35 @@ fn TitleScreen(media: String, tmdb: u64) -> Element {
                 CompanyLinks { links: d.company_links.clone(), tv }
                 div { class: "lm-form-actions",
                     if let Some(id) = in_library.clone() {
-                        Button { id: "title-primary", primary: true, label: t("requests.open_library").to_string(),
+                        Button { id: "title-primary", group: crate::focus::ACTIONS.to_string(), primary: true, label: t("requests.open_library").to_string(),
                             onactivate: move |_| { nav.push(Route::Details { id: id.clone() }); } }
                     }
                     if d.can_request {
-                        Button { id: if primary_request { "title-primary".to_string() } else { "title-request".to_string() },
+                        Button { id: if primary_request { "title-primary".to_string() } else { "title-request".to_string() }, group: crate::focus::ACTIONS.to_string(),
                             primary: primary_request, label: label_request.to_string(),
                             onactivate: move |_| open.set(Open::Request) }
                     }
                     if d.can_request4k {
-                        Button { id: "title-request-4k", label: t("requests.request_4k").to_string(), onactivate: move |_| open.set(Open::Request4k) }
+                        Button { id: "title-request-4k", group: crate::focus::ACTIONS.to_string(), label: t("requests.request_4k").to_string(), onactivate: move |_| open.set(Open::Request4k) }
                     }
                     if let Some(r) = decide.clone() {
-                        Button { id: "title-approve", label: t("requests.approve").to_string(), disabled: busy(),
+                        Button { id: "title-approve", group: crate::focus::ACTIONS.to_string(), label: t("requests.approve").to_string(), disabled: busy(),
                             onactivate: move |_| act(r.id, lumara_integrations::RequestAction::Approve) }
                     }
                     if let Some(r) = decide.clone() {
-                        Button { id: "title-decline", label: t("requests.decline").to_string(), disabled: busy(),
+                        Button { id: "title-decline", group: crate::focus::ACTIONS.to_string(), label: t("requests.decline").to_string(), disabled: busy(),
                             onactivate: move |_| act(r.id, lumara_integrations::RequestAction::Decline) }
                     }
                     if let Some(r) = mine.clone().filter(|_| decide.is_none()) {
-                        Button { id: "title-withdraw", label: t("requests.withdraw").to_string(), disabled: busy(),
+                        Button { id: "title-withdraw", group: crate::focus::ACTIONS.to_string(), label: t("requests.withdraw").to_string(), disabled: busy(),
                             onactivate: move |_| act(r.id, lumara_integrations::RequestAction::Cancel) }
                     }
-                    IconButton { id: if in_library.is_none() && !d.can_request { "title-primary".to_string() } else { "title-watch".to_string() },
+                    IconButton { id: if in_library.is_none() && !d.can_request { "title-primary".to_string() } else { "title-watch".to_string() }, group: crate::focus::ACTIONS.to_string(),
                         icon: if watching { Icon::Check } else { Icon::Plus },
                         label: t(if watching { "requests.watchlist.remove" } else { "requests.watchlist.add" }).to_string(),
                         pressed: watching, onactivate: toggle_watch }
                     if can_report {
-                        IconButton { id: "title-report", icon: Icon::Flag, label: t("requests.issue.report").to_string(),
+                        IconButton { id: "title-report", group: crate::focus::ACTIONS.to_string(), icon: Icon::Flag, label: t("requests.issue.report").to_string(),
                             onactivate: move |_| open.set(Open::Report) }
                     }
                 }

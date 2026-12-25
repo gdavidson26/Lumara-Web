@@ -39,7 +39,7 @@ pub fn WatchButton(item: MediaItem) -> Element {
     let on = requests.watching_item(&item.id);
     let id = item.id.clone();
     rsx! {
-        IconButton { id: "details-watch", icon: if on { Icon::Check } else { Icon::Plus },
+        IconButton { id: "details-watch", group: crate::focus::ACTIONS.to_string(), icon: if on { Icon::Check } else { Icon::Plus },
             label: t(if on { "requests.watchlist.remove" } else { "requests.watchlist.add" }).to_string(),
             pressed: on,
             onactivate: move |_| {

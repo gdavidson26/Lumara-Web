@@ -80,6 +80,9 @@ pub(crate) struct Ctl {
     pub pause_idle: Signal<bool>,
     /// The pause screen setting.
     pub pause_screen: bool,
+    /// The chosen subtitles are still on their way. The server may have to
+    /// read a large file from start to end to get them out.
+    pub subs_loading: Signal<bool>,
     /// A short message in the middle of the screen ("Muted", "1.5×").
     pub toast: Signal<Option<String>>,
     /// Volume, 0 to 1. Lumara is the only thing that changes the element's
@@ -143,10 +146,15 @@ impl Ctl {
     }
 
     /// Shows `text` as a toast for a moment.
-    pub fn flash(mut self, text: String) {
+    pub fn flash(self, text: String) {
+        self.flash_for(text, Duration::from_millis(1200));
+    }
+
+    /// Shows `text` as a toast for `time`: a sentence needs longer than "Muted".
+    pub fn flash_for(mut self, text: String, time: Duration) {
         self.toast.set(Some(text.clone()));
         spawn(async move {
-            crate::time::sleep(Duration::from_millis(1200)).await;
+            crate::time::sleep(time).await;
             if self.toast.peek().as_deref() == Some(text.as_str()) {
                 self.toast.set(None);
             }

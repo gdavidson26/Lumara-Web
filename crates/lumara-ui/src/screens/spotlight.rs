@@ -243,7 +243,7 @@ pub fn Spotlight(count: usize, interval: u64, mix: String) -> Element {
                         if let Some(o) = item.overview.clone() { p { class: "lm-overview lm-clamp-3", "{o}" } }
                     }
                 }
-                Button { id: "hero-details", label: t("home.more_info").to_string(), primary: true,
+                Button { id: "hero-details", group: "hero".to_string(), label: t("home.more_info").to_string(), primary: true,
                     onactivate: move |_| {
                         let i = (*index.peek()).min(open_list.len() - 1);
                         nav.push(Route::Details { id: open_list[i].id.clone() });

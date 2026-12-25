@@ -657,8 +657,8 @@ fn Shell() -> Element {
                                 }
                             },
                             match signed_in {
-                                Some(a) => rsx! { span { class: "lm-avatar", "aria-hidden": "true", "{a.user_name.chars().next().unwrap_or('?').to_uppercase()}" } span { "{a.user_name}" } },
-                                None => rsx! { span { "{t(\"accounts.sign_in\")}" } },
+                                Some(a) => rsx! { span { class: "lm-avatar", "aria-hidden": "true", "{a.user_name.chars().next().unwrap_or('?').to_uppercase()}" } span { class: "lm-account-name", "{a.user_name}" } },
+                                None => rsx! { span { class: "lm-account-signin", "{t(\"accounts.sign_in\")}" } },
                             }
                         }
                     }
@@ -795,20 +795,18 @@ fn current_route() -> Route {
     router().current::<Route>()
 }
 
-/// Top-right clock, updated every 15 seconds (minute precision is enough and
+/// Top-right clock in the device's 12- or 24-hour format, updated every 15 seconds (minute precision is enough and
 /// keeps wake-ups rare on TVs).
 #[component]
 fn Clock() -> Element {
-    let mut now = use_signal(crate::time::local_hm);
+    let mut now = use_signal(|| crate::time::clock_in(0));
     use_future(move || async move {
         loop {
             crate::time::sleep(Duration::from_secs(15)).await;
-            now.set(crate::time::local_hm());
+            now.set(crate::time::clock_in(0));
         }
     });
-    let text = now()
-        .map(|(h, m)| format!("{h}:{m:02}"))
-        .unwrap_or_default();
+    let text = now().unwrap_or_default();
     rsx! { div { class: "lm-clock", "aria-label": "Time", "{text}" } }
 }
 

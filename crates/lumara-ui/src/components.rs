@@ -50,6 +50,7 @@ impl CardStyle {
 #[component]
 pub fn Row(id: String, title: String, children: Element) -> Element {
     let pointer = crate::state::use_app().form() == crate::form::FormFactor::Desktop;
+    crate::focus::use_focus_line(&id);
     let mut track = use_signal(|| None::<Rc<MountedData>>);
     // Whether there is more to scroll to on the left and on the right.
     let mut more = use_signal(|| (false, false));

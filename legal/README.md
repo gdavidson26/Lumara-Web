@@ -42,9 +42,10 @@ no company behind it, nothing to buy, and the only way to contact the project is
 - The **source repository** ([gdavidson26/Lumara](https://github.com/gdavidson26/Lumara)) holds
   all the code. It's private until the developer makes it public.
 - Each app gets its own public **release repository** on GitHub when its first release is
-  ready. Lumara Web is released with the Jellyfin Companion plugin, whose repository
-  ([gdavidson26/Lumara-Companion-Jellyfin](https://github.com/gdavidson26/Lumara-Companion-Jellyfin))
-  also holds the plugin's GPL source and its plugin manifest.
+  ready. [gdavidson26/Lumara-Web](https://github.com/gdavidson26/Lumara-Web) holds Lumara
+  Web's source and releases. The Jellyfin Companion plugin, which carries Lumara Web, has
+  [gdavidson26/Lumara-Companion-Jellyfin](https://github.com/gdavidson26/Lumara-Companion-Jellyfin),
+  with the plugin's GPL source and its plugin manifest.
 - Relative links in these documents (such as `../LICENSE`) point into the source repository
   and must be rewritten when the documents are copied into a release repository.
 
