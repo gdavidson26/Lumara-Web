@@ -138,8 +138,10 @@ We don't help anyone find or obtain unlicensed content, and we close requests th
   people make them, but we can't vouch for them and this agreement doesn't cover them.
 - **Checking a download.** Release files come with SHA-256 checksums so you can confirm they're
   genuine.
-- **Updates.** Lumara never updates itself. Store apps are updated by the store; Lumara Web is
-  updated when the server operator updates the Companion plugin; apps from a GitHub release
+- **Updates.** The Lumara apps never update themselves. Store apps are updated by the store.
+  Lumara Web comes with the Companion plugin and is updated with it. A Jellyfin server installs
+  new versions of the plugin automatically if it was added from the plugin catalogue, unless the
+  server operator turns that off; otherwise the operator updates it. Apps from a GitHub release
   page can check for a newer version only if you ask them to (see the
   [Privacy Policy](PRIVACY_POLICY.md)). This agreement applies to every update.
 - **Support** is offered through GitHub issues, on a best-effort basis by one developer. We

@@ -5,6 +5,12 @@ All notable changes to Lumara Web are documented here. Entries are generated at 
 highlights from `UNRELEASED.md`. Versions follow [Semantic Versioning](https://semver.org) and
 are tagged `web-v<version>`.
 
+## 1.0.1 (2026-12-27)
+
+### Fixes
+
+- **Playback:** Leaving a film whose sound or picture was being converted no longer puts your saved place back to where you started watching.
+
 ## 1.0.0 (2026-12-25)
 
 ### Features

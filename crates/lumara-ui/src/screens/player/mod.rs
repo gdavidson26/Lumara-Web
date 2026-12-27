@@ -187,12 +187,27 @@ fn PlayerScreen(id: String, start: u64) -> Element {
     let mut watched = use_signal(|| 0.0_f64);
     let mut ended = use_signal(|| false);
 
+    // The Stopped report for `prepared` has been made (see below). Off again
+    // with every newly prepared stream.
+    let closed = use_hook(|| CopyValue::new(false));
+
     // Builds a report for the current prepared playback.
     let build_report = move |event: ProgressEvent| {
         let server = conn.server()?;
         let Some(Ok(p)) = prepared.peek().clone() else {
             return None;
         };
+        // A playback is closed once, and nothing follows. Leaving a converted
+        // film reports Stopped in `leave` and comes past here again when the
+        // screen is dropped; by then `started` is off, so that second report
+        // would carry the place where playback began and undo the first.
+        if *closed.peek() {
+            return None;
+        }
+        if event == ProgressEvent::Stopped {
+            let mut closed = closed;
+            closed.set(true);
+        }
         let v = video.peek().clone();
         let r = ProgressReport {
             event,
@@ -257,6 +272,8 @@ fn PlayerScreen(id: String, start: u64) -> Element {
             if let Ok(p) = &result {
                 ctl.subtitle.clone().set(p.subtitle);
             }
+            let mut closed = closed;
+            closed.set(false);
             prepared.set(Some(result));
         });
     });
