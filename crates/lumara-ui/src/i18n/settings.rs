@@ -6,9 +6,6 @@
 pub(super) const EN: &[(&str, &str)] = &[
     // Settings chrome
     ("settings.title", "Settings"),
-    ("settings.source.default", "Default"),
-    ("settings.source.platform", "Default for this device"),
-    ("settings.source.set", "Changed"),
     ("settings.source.server", "Server default"),
     ("settings.reset", "Reset to default"),
     ("settings.section.appearance", "Appearance"),
@@ -155,6 +152,120 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("settings.playback.subtitle_color.yellow", "Yellow"),
     ("settings.playback.subtitle_color.cyan", "Cyan"),
     ("settings.playback.subtitle_color.green", "Green"),
+    ("settings.same_as_usual", "Same as usual"),
+    ("settings.playback.subtitle_hdr_color", "Color over HDR"),
+    (
+        "settings.playback.subtitle_hdr_color.help",
+        "The subtitle color for HDR and Dolby Vision films only.",
+    ),
+    (
+        "settings.playback.subtitle_hdr_background",
+        "Background over HDR",
+    ),
+    (
+        "settings.playback.subtitle_hdr_background.help",
+        "What's behind the words in HDR and Dolby Vision films only. A dark box keeps them readable over very bright scenes.",
+    ),
+    ("settings.playback.second_subtitle", "Second language"),
+    (
+        "settings.playback.second_subtitle.help",
+        "Shows a second set of subtitles in this language when the film has one, for example to follow along while learning it. You can also pick one while watching.",
+    ),
+    (
+        "settings.playback.second_subtitle_position",
+        "Where the second language goes",
+    ),
+    (
+        "settings.playback.second_subtitle_position.help",
+        "Above the first keeps both near your eyes. The top of the screen keeps them apart.",
+    ),
+    (
+        "settings.playback.second_subtitle_position.above",
+        "Above the first",
+    ),
+    (
+        "settings.playback.second_subtitle_position.top",
+        "Top of the screen",
+    ),
+    (
+        "settings.playback.prefer_direct_audio",
+        "Prefer sound that plays as it is",
+    ),
+    (
+        "settings.playback.prefer_direct_audio.help",
+        "When the usual track would have to be converted, picks another track in the same language that doesn't, as long as it isn't a commentary or a step down in speakers. Films start faster.",
+    ),
+    ("settings.playback.seek_back", "Skip back by"),
+    (
+        "settings.playback.seek_back.help",
+        "A shorter step back is handy for hearing a line again.",
+    ),
+    ("settings.playback.seek_back.same", "Same as forward"),
+    ("settings.playback.skip_recaps", "Recaps and previews"),
+    (
+        "settings.playback.skip_recaps.help",
+        "What happens when a recap of earlier episodes or a preview of the next one starts.",
+    ),
+    ("settings.playback.skip_recaps.same", "Same as intros"),
+    ("settings.playback.skip_credits", "End credits"),
+    (
+        "settings.playback.skip_credits.help",
+        "What happens when the credits start. Skipping them goes to the scene after them, or to the next episode.",
+    ),
+    ("settings.playback.controls_hide", "Hide the controls after"),
+    (
+        "settings.playback.controls_hide.help",
+        "How long the player's controls stay after your last button press.",
+    ),
+    ("settings.playback.controls_hide.3", "3 seconds"),
+    ("settings.playback.controls_hide.5", "5 seconds"),
+    ("settings.playback.controls_hide.8", "8 seconds"),
+    ("settings.playback.up_next_at", "Offer the next episode"),
+    (
+        "settings.playback.up_next_at.help",
+        "When the card for the next episode shows. If nobody marked where the credits start, it shows 30 seconds before the end.",
+    ),
+    (
+        "settings.playback.up_next_at.credits",
+        "When the credits start",
+    ),
+    (
+        "settings.playback.up_next_at.15",
+        "15 seconds before the end",
+    ),
+    (
+        "settings.playback.up_next_at.30",
+        "30 seconds before the end",
+    ),
+    ("settings.playback.up_next_at.60", "1 minute before the end"),
+    (
+        "settings.playback.up_next_at.90",
+        "90 seconds before the end",
+    ),
+    ("settings.appearance.clock_format", "Clock style"),
+    (
+        "settings.appearance.clock_format.help",
+        "Used for the clock, end times and the TV guide. Automatic follows your language and region.",
+    ),
+    ("settings.appearance.clock_format.auto", "Automatic"),
+    ("settings.appearance.clock_format.12", "12-hour"),
+    ("settings.appearance.clock_format.24", "24-hour"),
+    ("settings.tv.screen_edge", "Space at the screen's edge"),
+    (
+        "settings.tv.screen_edge.help",
+        "Pick Large if your TV cuts off the edges, or Small to fit more on the screen.",
+    ),
+    ("settings.tv.screen_edge.small", "Small"),
+    ("settings.tv.screen_edge.standard", "Standard"),
+    ("settings.tv.screen_edge.large", "Large"),
+    ("settings.tv.key_repeat", "Speed when holding an arrow"),
+    (
+        "settings.tv.key_repeat.help",
+        "How fast the selection moves while you hold an arrow button down.",
+    ),
+    ("settings.tv.key_repeat.slow", "Slow"),
+    ("settings.tv.key_repeat.standard", "Standard"),
+    ("settings.tv.key_repeat.fast", "Fast"),
     ("settings.playback.subtitle_position", "Subtitle position"),
     (
         "settings.playback.subtitle_position.help",
@@ -212,6 +323,7 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("settings.section.accessibility", "Accessibility"),
     ("settings.section.about", "About"),
     ("about.app", "Lumara Web"),
+    ("about.tv", "This TV"),
     ("about.plugin", "Lumara Companion plugin"),
     ("about.server", "Server"),
     ("about.loading", "Checking…"),
@@ -233,11 +345,93 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("admin.open_dashboard", "Jellyfin dashboard"),
     (
         "settings.list.move_hint",
-        "Press OK to pick up, move with up and down, OK again to drop. With a mouse or touch, drag a row by its handle.",
+        "Drag a row by its handle to move it. With a keyboard, Enter picks a row up: up and down move it, left and right show or hide it.",
     ),
     ("settings.list.shown", "Shown"),
     ("settings.list.hidden", "Hidden"),
     ("settings.list.moving", "Moving"),
+    ("settings.list.always", "Always shown"),
+    (
+        "settings.hint.slider",
+        "Press OK, then left or right to adjust. OK again when it's right.",
+    ),
+    (
+        "settings.hint.list",
+        "Press OK to pick one up. Up and down move it, left and right show or hide it. OK again when it's right.",
+    ),
+    // What each section is for, beside the menu on a TV.
+    (
+        "settings.section.appearance.help",
+        "Theme and accent color, glass, text size, motion and picture quality.",
+    ),
+    (
+        "settings.section.home.help",
+        "The banner, the posters and their tags, and which rows Home shows.",
+    ),
+    (
+        "settings.section.playback.help",
+        "Picture and sound, how far skips jump, and what happens when an episode ends.",
+    ),
+    (
+        "settings.section.subtitles.help",
+        "When subtitles turn on, in which language, and how they look.",
+    ),
+    (
+        "settings.section.tv.help",
+        "Screen saver, the remote's color buttons, and fixes for films this TV won't play well.",
+    ),
+    (
+        "settings.section.navigation.help",
+        "How the selection moves, and what the top bar holds.",
+    ),
+    (
+        "settings.section.shortcuts.help",
+        "Which keys do what, here and in the player.",
+    ),
+    (
+        "settings.section.requests.help",
+        "How asking for new films and shows works in Search, Discover and the calendar.",
+    ),
+    (
+        "settings.section.notifications.help",
+        "What Lumara tells you about while it's open.",
+    ),
+    (
+        "settings.section.privacy.help",
+        "What Lumara remembers on this device, and how to erase it.",
+    ),
+    (
+        "settings.section.accessibility.help",
+        "Higher contrast, and a clearer outline around what's selected.",
+    ),
+    (
+        "settings.section.about.help",
+        "Your versions of Lumara and the server, updates and licenses.",
+    ),
+    // Subheadings inside a section
+    ("settings.group.colors", "Colors and glass"),
+    ("settings.group.layout", "Text and layout"),
+    ("settings.group.motion", "Motion and pictures"),
+    ("settings.group.start", "Starting Lumara"),
+    ("settings.group.banner", "Banner"),
+    ("settings.group.posters", "Posters"),
+    ("settings.group.tags", "Tags on posters"),
+    ("settings.group.rows", "Rows"),
+    ("settings.group.picture", "Picture and quality"),
+    ("settings.group.sound", "Sound"),
+    ("settings.group.watching", "While watching"),
+    ("settings.group.skipping", "Skipping"),
+    ("settings.group.next", "Next episode"),
+    ("settings.group.when", "When they show"),
+    ("settings.group.look", "How they look"),
+    ("settings.group.over_hdr", "Over HDR and Dolby Vision"),
+    ("settings.group.second_subtitles", "Second subtitles"),
+    ("settings.group.screen", "Screen"),
+    ("settings.group.away", "When you're away"),
+    ("settings.group.remote", "Remote"),
+    ("settings.group.trouble", "Films that won't play well"),
+    ("settings.group.moving", "Moving around"),
+    ("settings.group.bar", "Top bar"),
     ("unit.percent", "%"),
     ("unit.titles", " titles"),
     ("common.on", "On"),
@@ -317,6 +511,27 @@ pub(super) const EN: &[(&str, &str)] = &[
         "Shows the time in the top corner.",
     ),
     // Home screen
+    ("settings.home.card_titles", "Titles under posters"),
+    (
+        "settings.home.card_titles.help",
+        "With titles only on the selected poster, or none at all, the artwork has the screen to itself.",
+    ),
+    ("settings.home.card_titles.always", "Always"),
+    ("settings.home.card_titles.selected", "On the selected one"),
+    ("settings.home.card_titles.never", "Never"),
+    (
+        "settings.home.combine_resume",
+        "One row for what you're watching",
+    ),
+    (
+        "settings.home.combine_resume.help",
+        "Puts the next episodes of your shows into Continue watching, after what you've already started, instead of in a row of their own.",
+    ),
+    ("settings.home.play_at_once", "Play at once"),
+    (
+        "settings.home.play_at_once.help",
+        "Picking something in Continue watching or Next up starts it right away, from where you stopped, instead of opening its page.",
+    ),
     ("settings.home.rows", "Rows and order"),
     (
         "settings.home.rows.help",
@@ -330,6 +545,11 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("settings.home.card_style.poster", "Posters"),
     ("settings.home.card_style.landscape", "Landscape"),
     ("settings.home.card_style.compact", "Small posters"),
+    ("settings.home.ask_profile", "Ask who's watching at start"),
+    (
+        "settings.home.ask_profile.help",
+        "Lumara opens on the profile screen. When this is off, it opens as the last person who used it.",
+    ),
     ("settings.home.hero", "Featured area"),
     (
         "settings.home.hero.help",
@@ -395,6 +615,18 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("settings.home.hero_interval.20", "20 seconds"),
     ("home.spotlight_show", "Show {n} of {total}"),
     // Navigation
+    ("settings.navigation.bar_names", "Names in the top bar"),
+    (
+        "settings.navigation.bar_names.help",
+        "Places in the top bar are icons. Choose whether their names show only for the one you're on, or all the time.",
+    ),
+    ("settings.navigation.bar_names.selected", "When selected"),
+    ("settings.navigation.bar_names.always", "Always"),
+    ("settings.navigation.places", "Places in the top bar"),
+    (
+        "settings.navigation.places.help",
+        "Choose what the top bar shows and in what order. Random suggests something you haven't watched. Home and Settings can move but always stay.",
+    ),
     (
         "settings.navigation.remember_position",
         "Remember position in rows",
@@ -443,11 +675,19 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("settings.accessibility.focus_style.glow", "Glow"),
     // Accent swatches, read out by screen readers (keyed by the hex value).
     ("settings.appearance.accent.f2b66d", "Amber"),
-    ("settings.appearance.accent.f28c6d", "Coral"),
     ("settings.appearance.accent.e8c26a", "Gold"),
+    ("settings.appearance.accent.bfd66b", "Lime"),
+    ("settings.appearance.accent.7fcb82", "Green"),
     ("settings.appearance.accent.8ed1b4", "Mint"),
+    ("settings.appearance.accent.5fc7c9", "Teal"),
     ("settings.appearance.accent.7db8e8", "Sky"),
+    ("settings.appearance.accent.8aa2f4", "Blue"),
     ("settings.appearance.accent.b9a4e8", "Lilac"),
+    ("settings.appearance.accent.d78fe3", "Orchid"),
+    ("settings.appearance.accent.f5a3c7", "Pink"),
+    ("settings.appearance.accent.f0739f", "Rose"),
+    ("settings.appearance.accent.ee7070", "Red"),
+    ("settings.appearance.accent.f28c6d", "Coral"),
     ("settings.appearance.accent.edebe6", "Pearl"),
     ("settings.accessibility.focus_style.outline", "Outline"),
 ];

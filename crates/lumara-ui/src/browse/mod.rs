@@ -18,12 +18,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::companion::use_companion;
 use crate::components::{Button, CardStyle};
+use crate::focus::GridPlace;
 use crate::i18n::t;
 use crate::media::MediaCard;
 use crate::session::use_connection;
 
 /// Items per page.
 const PAGE: u32 = 60;
+
+/// Most titles asked for at once when Back returns to a grid. Further down than
+/// this, focus starts at the top again.
+const MOST_AT_ONCE: u32 = 600;
 
 /// Which titles to show, by watched state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,11 +184,16 @@ pub fn BrowseGrid(
     let conn = use_connection();
     let companion = use_companion();
     let key_for_load = store_key.clone();
+    // Back from a title: load as far as before, so its card is there again.
+    let focus = crate::focus::use_focus();
+    let left_at = use_hook(|| focus.take_grid());
     let mut options = use_signal(move || {
-        key_for_load
+        let mut saved = key_for_load
             .as_deref()
             .map(BrowseOptions::load)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        saved.letter = left_at.and_then(|g| g.letter);
+        saved
     });
     let mut items = use_signal(Vec::<MediaItem>::new);
     let mut total = use_signal(|| None::<u32>);
@@ -203,7 +213,12 @@ pub fn BrowseGrid(
         let gen_at_start = *generation.peek();
         let mut q = options.peek().apply(&base_q, default_sort);
         q.start = items.peek().len() as u32;
-        q.limit = PAGE;
+        q.limit = match left_at {
+            // Only the first load: sorting or filtering starts from the top.
+            Some(g) if q.start == 0 && gen_at_start == 0 => g.loaded.clamp(PAGE, MOST_AT_ONCE),
+            _ => PAGE,
+        };
+        let focus = focus.clone();
         spawn(async move {
             let page = match conn.server() {
                 Some(server) => server.items(&q).await.ok(),
@@ -215,6 +230,10 @@ pub fn BrowseGrid(
             if let Some(page) = page {
                 total.set(page.total);
                 items.write().extend(page.items);
+                focus.grid_loaded(GridPlace {
+                    loaded: items.peek().len() as u32,
+                    letter: options.peek().letter,
+                });
             }
             loading.set(false);
         });
@@ -261,7 +280,7 @@ pub fn BrowseGrid(
     rsx! {
         header { class: "lm-page-head",
             if subheading { h2 { "{title}" } } else { h1 { "{title}" } }
-            if let Some(n) = total() { span { class: "lm-count", "{n} {t(\"library.items\")}" } }
+            if let Some(n) = total() { span { class: "lm-count", "{crate::i18n::count(n as usize, \"actions.titles_one\", \"actions.titles_count\")}" } }
         }
         {children}
         toolbar::Toolbar { options: current.clone(), base: base.clone(), default_sort, alphabet,

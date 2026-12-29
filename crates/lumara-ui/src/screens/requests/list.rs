@@ -7,10 +7,12 @@ use lumara_core::requests::{RequestInfo, RequestPage, RequestStatus};
 use lumara_integrations::RequestAction;
 
 use crate::app::Route;
-use crate::components::Button;
+use crate::components::{Button, EmptyState};
 use crate::focus::Focusable;
 use crate::i18n::t;
+use crate::icons::Icon;
 use crate::requests::cards::PosterArt;
+use crate::requests::end_request::{EndRequest, cancel_label};
 use crate::requests::request_dialog::quota_text;
 use crate::requests::{asset, gateway, status_label, use_requests};
 use crate::session::use_connection;
@@ -22,6 +24,7 @@ const FILTERS: [&str; 5] = ["all", "pending", "processing", "available", "failed
 pub fn RequestList() -> Element {
     let conn = use_connection();
     let requests = use_requests();
+    let nav = navigator();
     let manage = requests.features.read().manage_requests;
     let mut everyone = use_signal(move || manage);
     let mut filter = use_signal(|| "all");
@@ -77,11 +80,23 @@ pub fn RequestList() -> Element {
                 }
             }
         }
-        for q in quota_lines { p { key: "{q}", class: "lm-hint", "{q}" } }
+        for q in quota_lines { p { key: "{q}", class: "lm-hint lm-req-quota", "{q}" } }
         match data {
             None => rsx! { crate::fault::screens::Loading { } },
-            Some(None) => rsx! { p { class: "lm-form-error", role: "alert", "{t(\"requests.load_failed\")}" } },
-            Some(Some(page)) if page.results.is_empty() => rsx! { p { class: "lm-empty", "{t(\"requests.none\")}" } },
+            Some(None) => rsx! {
+                EmptyState { icon: Icon::Info, problem: true, title: t("requests.load_failed").to_string(),
+                    Button { id: "req-retry", label: t("fault.try_again").to_string(), onactivate: move |_| requests.changed() }
+                }
+            },
+            Some(Some(page)) if page.results.is_empty() => rsx! {
+                EmptyState { icon: Icon::Film, title: t("requests.none").to_string(),
+                    if filter() != "all" {
+                        Button { id: "req-show-all", label: t("requests.show_all").to_string(), onactivate: move |_| { filter.set("all"); pages.set(1); } }
+                    } else {
+                        Button { id: "req-discover", label: t("requests.find_titles").to_string(), onactivate: move |_| { nav.push(Route::Discover {}); } }
+                    }
+                }
+            },
             Some(Some(page)) => rsx! {
                 ul { class: "lm-req-list",
                     for r in page.results.iter() {
@@ -110,6 +125,8 @@ fn RequestRow(request: RequestInfo) -> Element {
     let actions = crate::item_actions::use_item_actions();
     let nav = navigator();
     let mut busy = use_signal(|| false);
+    // Declining or removing it, while that is being asked about.
+    let mut ending = use_signal(|| None::<RequestAction>);
     let server = conn.server();
     let poster = server
         .as_ref()
@@ -169,13 +186,16 @@ fn RequestRow(request: RequestInfo) -> Element {
                         Button { id: format!("req-{id}-approve"), group: Some("req-list".to_string()), label: t("requests.approve").to_string(),
                             disabled: busy(), onactivate: move |_| act(RequestAction::Approve) }
                         Button { id: format!("req-{id}-decline"), group: Some("req-list".to_string()), label: t("requests.decline").to_string(),
-                            disabled: busy(), onactivate: move |_| act(RequestAction::Decline) }
+                            disabled: busy(), onactivate: move |_| ending.set(Some(RequestAction::Decline)) }
                     } else if r.can_cancel {
                         Button { id: format!("req-{id}-cancel"), group: Some("req-list".to_string()),
-                            label: t(if r.mine && r.status == RequestStatus::Pending { "requests.withdraw" } else { "requests.remove" }).to_string(),
-                            disabled: busy(), onactivate: move |_| act(RequestAction::Cancel) }
+                            label: cancel_label(&r).to_string(),
+                            disabled: busy(), onactivate: move |_| ending.set(Some(RequestAction::Cancel)) }
                     }
                 }
+            }
+            if let Some(action) = ending() {
+                EndRequest { scope: "req-end", request: r.clone(), action, onconfirm: move |_| act(action), onclose: move |_| ending.set(None) }
             }
         }
     }

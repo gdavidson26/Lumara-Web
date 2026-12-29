@@ -17,7 +17,6 @@ use lumara_core::requests::{ArrItemInfo, TitleDetails};
 use crate::components::{Button, IconButton};
 use crate::i18n::t;
 use crate::icons::Icon;
-use crate::requests::report::{ReportDialog, ReportTarget};
 use crate::requests::request_dialog::RequestDialog;
 use crate::requests::{WatchTarget, gateway, use_requests};
 use crate::session::use_connection;
@@ -61,11 +60,10 @@ enum Open {
     None,
     Request,
     Request4k,
-    Report,
 }
 
-/// "Request more", "Request in 4K" and "Report a problem", with a line about
-/// open requests. Renders nothing without Seerr.
+/// "Request more" and "Request in 4K", with a line about open requests.
+/// Renders nothing without Seerr. (Reporting a problem is in the "..." menu.)
 #[component]
 pub fn RequestTools(item: MediaItem) -> Element {
     let conn = use_connection();
@@ -98,7 +96,6 @@ pub fn RequestTools(item: MediaItem) -> Element {
     let uhd = d.as_ref().is_some_and(|d| {
         d.can_request4k && matches!(item.kind, ItemKind::Movie | ItemKind::Series)
     });
-    let report = features.create_issues;
     let note = d.as_ref().and_then(|d| {
         d.requests
             .iter()
@@ -120,15 +117,11 @@ pub fn RequestTools(item: MediaItem) -> Element {
                 }
             })
     });
-    if !more && !uhd && !report && note.is_none() {
+    if !more && !uhd && note.is_none() {
         return rsx! {};
     }
-    let target = ReportTarget::Item {
-        id: item.id.clone(),
-        name: item.title.clone(),
-    };
     rsx! {
-        div { class: "lm-form-actions lm-request-tools",
+        if more || uhd { div { class: "lm-form-actions lm-request-tools",
             if more {
                 Button { id: "details-request-more", icon: Some(Icon::Plus), label: t("requests.request_more").to_string(),
                     onactivate: move |_| open.set(Open::Request) }
@@ -136,16 +129,11 @@ pub fn RequestTools(item: MediaItem) -> Element {
             if uhd {
                 Button { id: "details-request-4k", label: t("requests.request_4k").to_string(), onactivate: move |_| open.set(Open::Request4k) }
             }
-            if report {
-                Button { id: "details-report", icon: Some(Icon::Flag), label: t("requests.issue.report").to_string(),
-                    onactivate: move |_| open.set(Open::Report) }
-            }
-        }
+        } }
         if let Some(n) = note { p { class: "lm-hint", "{n}" } }
         match (open(), d) {
             (Open::Request, Some(d)) => rsx! { RequestDialog { details: d, is4k: false, onclose: move |_| open.set(Open::None) } },
             (Open::Request4k, Some(d)) => rsx! { RequestDialog { details: d, is4k: true, onclose: move |_| open.set(Open::None) } },
-            (Open::Report, _) => rsx! { ReportDialog { target: target.clone(), onclose: move |_| open.set(Open::None) } },
             _ => rsx! {},
         }
     }

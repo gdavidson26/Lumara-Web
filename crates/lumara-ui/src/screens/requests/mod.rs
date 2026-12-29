@@ -11,8 +11,10 @@ use dioxus::prelude::*;
 use lumara_core::requests::RequestFeatures;
 
 use crate::app::{Route, use_initial_focus};
+use crate::components::{Button, EmptyState};
 use crate::focus::Focusable;
 use crate::i18n::t;
+use crate::icons::Icon;
 use crate::requests::use_requests;
 
 /// One tab of the screen.
@@ -66,7 +68,7 @@ impl Tab {
 pub fn RequestsScreen(tab: String) -> Element {
     let requests = use_requests();
     let nav = navigator();
-    use_initial_focus("");
+    use_initial_focus(format!("requests-tab-{tab}"));
     if !*requests.loaded.read() {
         return rsx! { crate::fault::screens::Loading { } };
     }
@@ -84,7 +86,10 @@ pub fn RequestsScreen(tab: String) -> Element {
         return rsx! {
             section { class: "lm-admin",
                 header { class: "lm-page-head", h1 { "{t(\"requests.title\")}" } }
-                p { class: "lm-empty", "{t(\"requests.none_available\")}" }
+                EmptyState { icon: Icon::Film, title: t("requests.none_available").to_string(), text: t("requests.none_available_text").to_string(),
+                    Button { id: "requests-home", primary: true, label: t("common.go_home").to_string(), onactivate: move |_| { nav.push(Route::Home {}); } }
+                }
+                crate::app::FocusWhenReady { id: "requests-home" }
             }
         };
     };

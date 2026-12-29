@@ -156,12 +156,10 @@ pub fn Reviews(item: MediaItem) -> Element {
                     }
                 }
             } else {
+                if reviews.is_empty() { p { class: "lm-hint", "{t(\"reviews.none\")}" } }
                 div { class: "lm-form-actions",
                     Button { id: "review-write", label: write_label.to_string(), onactivate: start_editing }
                 }
-            }
-            if reviews.is_empty() && !editing() {
-                p { class: "lm-hint", "{t(\"reviews.none\")}" }
             }
             for r in reviews.iter() {
                 ReviewCard { key: "{r.user_id}", review: r.clone() }

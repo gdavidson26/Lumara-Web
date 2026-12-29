@@ -113,8 +113,10 @@ fn Genres(media_type: String) -> Element {
 }
 
 /// TV networks or film studios as logo tiles; each opens everything from it.
-/// Logos are drawn in one color (CSS filter) so dark and light logos both read
-/// on every theme.
+/// Logos are drawn without their colors (CSS filter) so dark and light logos both
+/// read on every theme. A Companion plugin from 1.3 on asks TMDB for them in two
+/// light shades, which keeps the letters inside a filled shape like the Warner
+/// Bros. shield; an older plugin's logos are flattened to one tone.
 #[component]
 fn Companies(kind: String) -> Element {
     let conn = use_connection();
@@ -148,7 +150,7 @@ fn Companies(kind: String) -> Element {
                             onactivate: move |_| { nav.push(Route::DiscoverAll { row: row.key() }); },
                             div { class: "lm-card-frame",
                                 if let Some(src) = src {
-                                    img { class: "lm-company-logo", src, alt: "", draggable: "false" }
+                                    img { class: "lm-company-logo", "data-shaded": if two_shades(&src) { "true" }, src, alt: "", draggable: "false" }
                                 } else {
                                     div { class: "lm-genre-name", "{c.name}" }
                                 }
@@ -159,6 +161,12 @@ fn Companies(kind: String) -> Element {
             }
         }
     }
+}
+
+/// Whether a logo's address asks TMDB for the two-shade version (the plugin's
+/// `ImageSigner.LogoSize`), so its shading is worth keeping.
+fn two_shades(src: &str) -> bool {
+    src.contains("duotone")
 }
 
 /// A whole discovery list as a grid ("See all", or a genre), loading more

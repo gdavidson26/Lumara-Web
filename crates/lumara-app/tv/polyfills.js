@@ -18,4 +18,12 @@
       });
     };
   }
+
+  // WeakRef: Chrome 84. Dioxus creates one for each `document::eval`, which
+  // only the developer panel uses. Holding on to that small object is harmless.
+  if (typeof g.WeakRef === 'undefined') {
+    g.WeakRef = function (target) {
+      this.deref = function () { return target; };
+    };
+  }
 })(typeof self !== 'undefined' ? self : window);

@@ -51,6 +51,15 @@ impl GlassTier {
         }
     }
 
+    /// This tier, or the one without live blur where `motion` (what the
+    /// device can keep up with) is the simplest.
+    pub fn for_motion(self, motion: crate::motion::MotionTier) -> GlassTier {
+        match self {
+            GlassTier::A if motion <= crate::motion::MotionTier::Lite => GlassTier::B,
+            tier => tier,
+        }
+    }
+
     /// Value of the `data-tier` attribute the stylesheet keys off.
     pub const fn attr(self) -> &'static str {
         match self {
@@ -62,8 +71,8 @@ impl GlassTier {
 }
 
 /// The theme to draw for a theme setting: `auto` follows the system's light
-/// or dark, and is Dark where the system doesn't say (2020 TVs, whose
-/// engines predate `prefers-color-scheme`). A manual choice is kept as is.
+/// or dark, and is Dark where the system doesn't say (TV apps, see
+/// `DeviceSignals::prefers_light`). A manual choice is kept as is.
 pub fn resolve_theme(choice: &str, prefers_light: Option<bool>) -> &str {
     match (choice, prefers_light) {
         ("auto", Some(true)) => "light",
@@ -111,6 +120,10 @@ pub struct Appearance {
     pub high_contrast: bool,
     /// `glow` or `outline`.
     pub focus_style: String,
+    /// The space at a TV's edges: `small`, `standard` or `large`.
+    pub screen_edge: String,
+    /// The person's own clock: 12-hour, 24-hour, or `None` for the device's.
+    pub hour12: Option<bool>,
 }
 
 impl Appearance {
@@ -168,6 +181,12 @@ impl Appearance {
                 system.prefers_more_contrast,
             ),
             focus_style: text("accessibility.focus_style", "glow"),
+            screen_edge: text("tv.screen_edge", "standard"),
+            hour12: match text("appearance.clock_format", "auto").as_str() {
+                "12" => Some(true),
+                "24" => Some(false),
+                _ => None,
+            },
         }
     }
 
@@ -187,9 +206,21 @@ impl Appearance {
             GlassTier::C => 0.94,
         };
         format!(
-            "--lm-accent: {}; --lm-accent-rgb: {r}, {g}, {b}; --lm-glass-alpha: {alpha:.2}; --lm-text-scale: {};",
-            self.accent, self.text_scale
+            "--lm-accent: {}; --lm-accent-rgb: {r}, {g}, {b}; --lm-glass-alpha: {alpha:.2}; --lm-text-scale: {}; {}",
+            self.accent,
+            self.text_scale,
+            edge_vars(&self.screen_edge)
         )
+    }
+}
+
+/// The empty space kept at a TV's edges, for `tv.screen_edge`: 5% is what TV
+/// makers call safe. As style variables for the app's root.
+pub fn edge_vars(choice: &str) -> &'static str {
+    match choice {
+        "small" => "--lm-safe-x: 3vw; --lm-safe-y: 3vh;",
+        "large" => "--lm-safe-x: 7vw; --lm-safe-y: 7vh;",
+        _ => "",
     }
 }
 
@@ -206,6 +237,28 @@ fn hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
 mod tests {
     use super::*;
     use lumara_core::settings::{Scope, SettingValue};
+
+    /// A style that uses a value nobody sets is dropped by the browser without
+    /// a word: that's how the genre tiles lost their movement.
+    #[test]
+    fn every_style_value_used_is_set_somewhere() {
+        let css = include_str!("../assets/lumara.css");
+        // Set from code, on the element that needs them.
+        let from_code = [include_str!("app.rs"), include_str!("theme.rs")].concat();
+        let missing: std::collections::BTreeSet<&str> = css
+            .split("var(")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(')'))
+            // With a comma there's a second choice for when it isn't set.
+            .map(|(name, _)| name.trim())
+            .filter(|name| !name.contains(','))
+            .filter(|name| {
+                let set = format!("{name}:");
+                !css.contains(&set) && !from_code.contains(&set)
+            })
+            .collect();
+        assert!(missing.is_empty(), "never set: {missing:?}");
+    }
 
     #[test]
     fn legacy_tv_engines_get_tier_b() {
@@ -224,6 +277,14 @@ mod tests {
             GlassTier::auto(Some(&new), &CapabilitySet::new()),
             GlassTier::B
         );
+    }
+
+    #[test]
+    fn slow_devices_get_no_live_blur() {
+        use crate::motion::MotionTier;
+        assert_eq!(GlassTier::A.for_motion(MotionTier::Lite), GlassTier::B);
+        assert_eq!(GlassTier::A.for_motion(MotionTier::Standard), GlassTier::A);
+        assert_eq!(GlassTier::C.for_motion(MotionTier::Lite), GlassTier::C);
     }
 
     #[test]

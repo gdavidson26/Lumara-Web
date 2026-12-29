@@ -18,10 +18,11 @@ use std::time::Duration;
 use dioxus::prelude::*;
 use lumara_core::model::{ItemKind, ItemQuery, LibraryKind, MediaItem};
 
-use crate::app::use_initial_focus;
-use crate::components::{CardStyle, Row};
+use crate::app::{Route, use_initial_focus};
+use crate::components::{CardStyle, EmptyState, Row};
 use crate::focus::{Focusable, TextField};
 use crate::i18n::t;
+use crate::icons::Icon;
 use crate::media::MediaCard;
 use crate::session::use_connection;
 
@@ -127,7 +128,9 @@ fn searched(family: Family, only: Option<Family>) -> bool {
 pub fn Search() -> Element {
     let conn = use_connection();
     let app = crate::state::use_app();
-    let mut query = use_signal(String::new);
+    // Back from a result finds the same results again.
+    let focus = crate::focus::use_focus();
+    let mut query = use_signal(|| focus.take_note().unwrap_or_default());
     let mut only = use_signal(|| None::<Family>);
     use_initial_focus("search-input");
 
@@ -201,7 +204,7 @@ pub fn Search() -> Element {
         div { class: "lm-search-bar",
             TextField { id: "search-input", label: t("search.label").to_string(), value: query(),
                 placeholder: t("search.placeholder").to_string(), kind: "search".to_string(),
-                oninput: move |v| query.set(v) }
+                oninput: move |v: String| { focus.keep(&v); query.set(v); } }
         }
         if chips {
             div { class: "lm-choice-pills lm-search-chips", role: "radiogroup", "aria-label": "{t(\"search.chip.label\")}",
@@ -216,8 +219,9 @@ pub fn Search() -> Element {
             }
         }
         if done && rows.is_empty() {
-            p { class: "lm-empty", "{t(\"search.none\")}" }
+            EmptyState { icon: Icon::Search, title: t("search.none").to_string(), text: t("search.none_text").to_string() }
         }
+        if !typed { Genres {} }
         for (label, style, items) in rows {
             Row { key: "{label}", id: label.to_string(), title: t(label).to_string(),
                 for item in items {
@@ -227,6 +231,46 @@ pub fn Search() -> Element {
         }
         if typed && searched(Family::Titles, only()) {
             RequestableResults { query: query().trim().to_string() }
+        }
+    }
+}
+
+/// What Search shows before anything is typed: the library's genres, for
+/// people who don't have a title in mind.
+#[component]
+fn Genres() -> Element {
+    let conn = use_connection();
+    let nav = navigator();
+    let genres = use_resource(move || async move {
+        let kinds = [ItemKind::Movie, ItemKind::Series];
+        let all = conn.server()?.filter_options(None, &kinds).await.ok()?;
+        Some(all.genres)
+    });
+    let list = genres.read().clone().flatten().unwrap_or_default();
+    if list.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        section { class: "lm-genre-section", "aria-label": "{t(\"search.genres\")}",
+            h2 { class: "lm-row-title", "{t(\"search.genres\")}" }
+            div { class: "lm-search-genre-tiles", role: "list",
+                for (i, name) in list.into_iter().enumerate() {
+                    {
+                        let target = name.clone();
+                        rsx! {
+                            div { key: "{name}", class: "lm-search-genre-cell", role: "listitem",
+                                Focusable { id: format!("search-genre-{i}"), group: "search-genres".to_string(), class: "lm-search-genre-tile", role: "link",
+                                    label: t("details.genre_link").replace("{name}", &name),
+                                    onactivate: move |_| { nav.push(Route::Genre { name: target.clone() }); },
+                                    // One of the eight tile colors, in turn.
+                                    span { class: "lm-search-genre-wash", "data-tone": "{i % 8}", "aria-hidden": "true" }
+                                    span { class: "lm-search-genre-name", "{name}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

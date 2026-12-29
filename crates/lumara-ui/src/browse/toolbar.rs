@@ -126,7 +126,7 @@ fn SortDialog(
                     let detail = (order != SortOrder::Random).then(|| direction(order, picked && options.reverse).to_string());
                     rsx! {
                         DialogAction { key: "{sort_key(order)}", id: format!("sort-{}", sort_key(order)), group: g.clone(),
-                            icon: Icon::Sort, label: sort_name(order).to_string(), detail, checked: picked,
+                            label: sort_name(order).to_string(), detail, checked: picked, inline: true,
                             onactivate: move |_| {
                                 let mut o = next.clone();
                                 if picked {
@@ -143,7 +143,7 @@ fn SortDialog(
             }
             if current != SortOrder::Random {
                 div { class: "lm-dialog-divider" }
-                DialogAction { id: "sort-reverse", group: g.clone(), icon: Icon::Refresh,
+                DialogAction { id: "sort-reverse", group: g.clone(), inline: true,
                     label: t("browse.reverse").to_string(), detail: Some(direction(current, !options.reverse).to_string()),
                     onactivate: move |_| {
                         let mut o = reverse_options.clone();

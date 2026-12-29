@@ -12,6 +12,11 @@
 //!   checked through the Companion plugin every five minutes while Lumara is
 //!   open; only changes since the last check are told, so the first check is
 //!   quiet.
+//! - **Lumara was updated** needs no request: the app compares its version
+//!   with the one this person last used (`crate::whats_new`). **A newer
+//!   version is out** is asked of the person's own server once a day, and only
+//!   with "Check for updates automatically" on (CLAUDE.md §10a). Both open the
+//!   patch notes.
 //! - **Maintenance notices** come from the plugin's status, which Lumara
 //!   already refreshes.
 //!
@@ -24,10 +29,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus::prelude::*;
+use lumara_core::http::Method;
 use lumara_core::model::{ItemKind, ItemQuery, MediaItem};
 use lumara_core::notify::{
     self, Notice, NoticeKind, NoticeTarget, RequestChange, SeenRequest, SocketEvent,
 };
+use lumara_core::updates::{Channel, PluginUpdate, Release};
 use lumara_platform::socket::Socket;
 
 use crate::i18n::t;
@@ -39,6 +46,8 @@ use crate::state::AppState;
 const REQUEST_CHECK: Duration = Duration::from_secs(5 * 60);
 /// Pause before the first request check after signing in.
 const FIRST_CHECK: Duration = Duration::from_secs(20);
+/// How often to ask whether a newer version is out, where that's turned on.
+const UPDATE_CHECK: Duration = Duration::from_secs(24 * 3600);
 /// Longest pause between reconnect attempts.
 const MAX_BACKOFF: u64 = 60;
 
@@ -48,6 +57,11 @@ fn list_key(account: &str) -> String {
 
 fn seen_key(account: &str) -> String {
     format!("lumara.notices.seen.v1.{account}")
+}
+
+/// Which Lumara this person last used here.
+fn version_key(account: &str) -> String {
+    format!("lumara.version.seen.v1.{account}")
 }
 
 /// What the request checks remember between runs (per account, on this device).
@@ -77,6 +91,8 @@ pub struct Notices {
     /// Held, not looked up: the checks run in detached tasks, where context
     /// lookups can miss the app's providers.
     requests: crate::requests::Requests,
+    /// Who was signed in when the app started: they had Lumara before.
+    returning: Signal<Vec<String>>,
 }
 
 impl Notices {
@@ -87,7 +103,9 @@ impl Notices {
         actions: ItemActions,
         requests: crate::requests::Requests,
     ) -> Self {
+        let returning = conn.accounts.peek().iter().map(|a| a.key()).collect();
         Self {
+            returning: Signal::new(returning),
             list: Signal::new(Vec::new()),
             account: Signal::new(None),
             generation: Signal::new(0),
@@ -165,11 +183,110 @@ impl Notices {
             .unwrap_or_default();
         self.list.set(list);
         self.account.set(account.clone());
-        if account.is_none() {
-            return;
-        }
+        let Some(account) = account else { return };
+        self.tell_updated(&account);
         dioxus::core::spawn_forever(self.socket_loop(next));
         dioxus::core::spawn_forever(self.request_loop(next));
+        dioxus::core::spawn_forever(self.update_loop(next));
+    }
+
+    /// Says once, to each person, that Lumara changed since they last used it.
+    fn tell_updated(mut self, account: &str) {
+        let now = crate::whats_new::installed();
+        let store = lumara_platform::storage::default_store();
+        let before = store.get(&version_key(account));
+        if before.as_deref() == Some(now.stamp.as_str()) {
+            return;
+        }
+        let _ = store.set(&version_key(account), &now.stamp);
+        let returning = self.returning.peek().iter().any(|a| a == account);
+        if crate::whats_new::changed(before.as_deref(), &now.stamp, returning) {
+            self.add(
+                NoticeKind::Update,
+                crate::whats_new::notice_id(&now.stamp),
+                crate::whats_new::named(&now.stamp).updated,
+                Some(NoticeTarget::WhatsNew),
+            );
+        }
+        // A test build made twice from the same notes was told twice.
+        let before = self.list.peek().len();
+        let once = one_per_version(self.list.peek().clone());
+        if once.len() < before {
+            self.list.set(once);
+            self.save();
+        }
+    }
+
+    /// Asks once a day whether a newer version is out, while the person has
+    /// automatic checks on.
+    async fn update_loop(self, generation: u64) {
+        crate::time::sleep(FIRST_CHECK).await;
+        while self.current(generation) {
+            if self.app.flag("about.check_updates", false) {
+                self.check_updates().await;
+            }
+            crate::time::sleep(UPDATE_CHECK).await;
+        }
+    }
+
+    async fn check_updates(self) {
+        // Apps from a store have nothing to ask (`updates::channel`).
+        let platform = self.app.platform();
+        match crate::screens::about_updates::update_channel(platform) {
+            Channel::PluginCatalogue => {}
+            Channel::GitHub(repo) => {
+                if let Ok(release) = crate::release_check::newest(repo).await {
+                    self.release_found(&release);
+                }
+                return;
+            }
+            Channel::Store | Channel::NotYet => return,
+        }
+        let Some(server) = self.conn.server() else {
+            return;
+        };
+        // No plugin, or one that can't say: nothing to tell.
+        let Ok(body) = server.companion_call(Method::Get, "Updates", None).await else {
+            return;
+        };
+        if let Ok(update) = PluginUpdate::parse(&body) {
+            self.update_found(&update);
+        }
+    }
+
+    /// The server's catalogue has this version of the plugin.
+    pub fn update_found(self, update: &PluginUpdate) {
+        if let Some(latest) = update.latest.as_deref().filter(|_| update.update_available) {
+            self.list_update(
+                &crate::screens::about::plugin_version(latest).0,
+                "notices.update_available",
+            );
+        }
+    }
+
+    /// GitHub has this version of the app itself.
+    pub fn release_found(self, release: &Release) {
+        if crate::screens::about_updates::newer(release) {
+            self.list_update(&release.version, "notices.app_update");
+        }
+    }
+
+    /// Lists a newer version, once per version (also when a check by hand
+    /// found it). It replaces the one before: only the newest can be
+    /// installed, and only its notes can be read.
+    fn list_update(mut self, version: &str, text: &'static str) {
+        let id = format!("update-{version}");
+        let older = |n: &Notice| n.target == Some(NoticeTarget::Update) && n.id != id;
+        if self.list.peek().iter().any(older) {
+            self.list.with_mut(|l| l.retain(|n| !older(n)));
+            self.save();
+        }
+        self.add(
+            NoticeKind::Update,
+            id,
+            t(text).replace("{v}", version),
+            Some(NoticeTarget::Update),
+        );
     }
 
     fn current(&self, generation: u64) -> bool {
@@ -369,6 +486,14 @@ impl Notices {
     }
 }
 
+/// Leaves one notification for each version, the newest. The list has the
+/// newest first (`notify::trim`).
+fn one_per_version(mut list: Vec<Notice>) -> Vec<Notice> {
+    let mut seen = std::collections::HashSet::new();
+    list.retain(|n| crate::whats_new::from_notice(&n.id).is_none_or(|v| seen.insert(v.id)));
+    list
+}
+
 /// Lines for newly added items: "New: Dune", "New episode of Severance",
 /// "3 new episodes of Severance". Other kinds (seasons, songs, extras) are
 /// left out; they'd be noise.
@@ -447,8 +572,30 @@ mod tests {
             series_name: name.into(),
             season: None,
             episode: None,
+            season_id: None,
         });
         i
+    }
+
+    #[test]
+    fn each_version_is_told_once() {
+        let notice = |id: &str, at: i64| Notice {
+            id: id.into(),
+            kind: NoticeKind::Update,
+            text: String::new(),
+            target: None,
+            at,
+            read: true,
+        };
+        let list = vec![
+            notice("new-43", 5),
+            notice("updated-1.0.1", 4),
+            notice("updated-1.0.1", 3),
+            notice("new-42", 2),
+            notice("updated-1.0.0", 1),
+        ];
+        let at: Vec<i64> = one_per_version(list).iter().map(|n| n.at).collect();
+        assert_eq!(at, [5, 4, 2, 1], "the newest stays, and the order");
     }
 
     #[test]

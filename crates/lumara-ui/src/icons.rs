@@ -52,6 +52,8 @@ pub enum Icon {
     Fit,
     /// A diagonal cross (remove, close).
     Close,
+    /// A key pointing left with a cross in it (take back the last digit).
+    Erase,
     /// A ribbon with a notch (bookmark).
     Bookmark,
     /// Three dots in a row (more actions).
@@ -108,6 +110,34 @@ pub enum Icon {
     Clock,
     /// A bell (notifications).
     Bell,
+    /// Two stacked units (a media server).
+    Server,
+    /// A house (Home).
+    Home,
+    /// Three books, one leaning (the libraries).
+    Library,
+    /// A cog (settings).
+    Settings,
+    /// A tray that takes things in (requests).
+    Inbox,
+    /// A strip of film (a movie library).
+    Film,
+    /// Two joined notes (a music library).
+    Music,
+    /// A framed landscape (home videos and photos).
+    Picture,
+    /// A screen with an aerial (live TV).
+    Antenna,
+    /// A disc, half of it filled (how things look).
+    Appearance,
+    /// A play triangle in a ring (playback settings).
+    PlayOutline,
+    /// Arrows in four directions (moving around).
+    Move,
+    /// A keyboard (shortcuts).
+    Keyboard,
+    /// A person with open arms in a ring (accessibility).
+    Person,
 }
 
 impl Icon {
@@ -202,6 +232,14 @@ impl Icon {
             ),
             Icon::Fullscreen => (&["M4 9V4h5", "M15 4h5v5", "M20 15v5h-5", "M9 20H4v-5"], 0),
             Icon::Close => (&["M6.5 6.5l11 11", "M17.5 6.5l-11 11"], 0),
+            Icon::Erase => (
+                &[
+                    "M9 5.5h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9L3 12Z",
+                    "M11.5 9.5l5 5",
+                    "M16.5 9.5l-5 5",
+                ],
+                0,
+            ),
             Icon::More => (
                 &[
                     "M5.5 10.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8Z",
@@ -345,6 +383,66 @@ impl Icon {
                 ],
                 1,
             ),
+            Icon::Home => (
+                &[
+                    "M4 11.2 12 4.2l8 7",
+                    "M6.2 9.6v9.9h11.6V9.6",
+                    "M10 19.5v-5h4v5",
+                ],
+                0,
+            ),
+            Icon::Library => (
+                &[
+                    "M4 4.5h4.2v15H4Z",
+                    "M8.2 7.5h4.2v12H8.2Z",
+                    "M14.6 7.9l3.7-1 3.1 11.6-3.7 1Z",
+                ],
+                0,
+            ),
+            // Eight teeth around a hub, computed rather than drawn by hand.
+            Icon::Settings => (
+                &[
+                    "M10.05 5.69L10.30 3.16L13.70 3.16L13.95 5.69L15.08 6.16L17.05 4.55L19.45 6.95L17.84 8.92L18.31 10.05L20.84 10.30L20.84 13.70L18.31 13.95L17.84 15.08L19.45 17.05L17.05 19.45L15.08 17.84L13.95 18.31L13.70 20.84L10.30 20.84L10.05 18.31L8.92 17.84L6.95 19.45L4.55 17.05L6.16 15.08L5.69 13.95L3.16 13.70L3.16 10.30L5.69 10.05L6.16 8.92L4.55 6.95L6.95 4.55L8.92 6.16Z",
+                    "M12 14.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6Z",
+                ],
+                0,
+            ),
+            Icon::Inbox => (
+                &[
+                    "M4 13.2 6.8 5h10.4L20 13.2v4.8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18Z",
+                    "M4 13.2h4.4l1.4 2.6h4.4l1.4-2.6H20",
+                ],
+                0,
+            ),
+            Icon::Film => (
+                &[
+                    "M4 5h16v14H4Z",
+                    "M8 5v14",
+                    "M16 5v14",
+                    "M4 9.7h4",
+                    "M4 14.3h4",
+                    "M16 9.7h4",
+                    "M16 14.3h4",
+                ],
+                0,
+            ),
+            Icon::Music => (
+                &[
+                    "M9 17.5V6.2l10-2v11.3",
+                    "M6.5 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z",
+                    "M16.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z",
+                ],
+                0,
+            ),
+            Icon::Picture => (
+                &[
+                    "M4 5h16v14H4Z",
+                    "M4 16l4.6-4.4 3.8 3.4 2.6-2.2 5 4",
+                    "M15.5 9.2h.01",
+                ],
+                0,
+            ),
+            Icon::Antenna => (&["M3.5 8.5h17v11h-17Z", "M8 4l4 4.5L16 4"], 0),
             Icon::Clock => (
                 &["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 7.5V12l3 2"],
                 0,
@@ -353,6 +451,61 @@ impl Icon {
                 &[
                     "M6 10a6 6 0 0 1 12 0c0 4.5 1.5 6 2 7H4c.5-1 2-2.5 2-7Z",
                     "M10 20a2 2 0 0 0 4 0",
+                ],
+                0,
+            ),
+            Icon::Server => (
+                &[
+                    "M5.8 4h12.4A1.8 1.8 0 0 1 20 5.8v2.9a1.8 1.8 0 0 1-1.8 1.8H5.8A1.8 1.8 0 0 1 4 8.7V5.8A1.8 1.8 0 0 1 5.8 4Z",
+                    "M5.8 13.5h12.4a1.8 1.8 0 0 1 1.8 1.8v2.9a1.8 1.8 0 0 1-1.8 1.8H5.8A1.8 1.8 0 0 1 4 18.2v-2.9a1.8 1.8 0 0 1 1.8-1.8Z",
+                    "M7.5 7.25h.01",
+                    "M7.5 16.75h.01",
+                ],
+                0,
+            ),
+            Icon::Appearance => (
+                &[
+                    "M12 3a9 9 0 0 1 0 18Z",
+                    "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z",
+                ],
+                1,
+            ),
+            Icon::PlayOutline => (
+                &[
+                    "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z",
+                    "M10.2 8.8v6.4l5-3.2Z",
+                ],
+                0,
+            ),
+            Icon::Move => (
+                &[
+                    "M12 3.5v17",
+                    "M3.5 12h17",
+                    "M9.5 6 12 3.5 14.5 6",
+                    "M9.5 18l2.5 2.5 2.5-2.5",
+                    "M6 9.5 3.5 12 6 14.5",
+                    "M18 9.5l2.5 2.5-2.5 2.5",
+                ],
+                0,
+            ),
+            Icon::Keyboard => (
+                &[
+                    "M4.5 6.5h15a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 16V8a1.5 1.5 0 0 1 1.5-1.5Z",
+                    "M7 10h.01",
+                    "M10.3 10h.01",
+                    "M13.7 10h.01",
+                    "M17 10h.01",
+                    "M8.5 14h7",
+                ],
+                0,
+            ),
+            Icon::Person => (
+                &[
+                    "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z",
+                    "M12 7.4h.01",
+                    "M8 10.2l4 .9 4-.9",
+                    "M12 11.1v2.4l-2 3.6",
+                    "M12 13.5l2 3.6",
                 ],
                 0,
             ),

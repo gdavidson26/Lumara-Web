@@ -29,9 +29,11 @@ pub fn DiscoverCard(item: DiscoverItem, group: String) -> Element {
     let poster = server
         .as_ref()
         .and_then(|s| asset(s, item.poster.as_deref()));
-    let bd = server
-        .as_ref()
-        .and_then(|s| asset(s, item.backdrop.as_deref()));
+    let bd = crate::media::device_blurred(
+        server
+            .as_ref()
+            .and_then(|s| asset(s, item.backdrop.as_deref())),
+    );
     let year = item.year.map(|y| y.to_string()).unwrap_or_default();
     let kind = t(if item.is_tv() {
         "requests.kind.tv"

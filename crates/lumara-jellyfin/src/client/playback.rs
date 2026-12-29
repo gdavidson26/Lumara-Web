@@ -33,7 +33,7 @@ impl<T: Transport> JellyfinClient<T> {
             .unwrap_or_default()
     }
 
-    fn device_id(&self) -> String {
+    pub(super) fn device_id(&self) -> String {
         self.session
             .borrow()
             .as_ref()
@@ -317,6 +317,8 @@ pub(crate) fn stream(d: &MediaStreamDto) -> MediaStream {
     let range = match d.video_range_type.as_deref().unwrap_or("SDR") {
         "HDR10" | "HDR10Plus" => VideoRange::Hdr10,
         "HLG" => VideoRange::Hlg,
+        // Every other name says what else is in the file ("DOVIWithHDR10").
+        "DOVI" => VideoRange::DolbyVisionOnly,
         t if t.starts_with("DOVI") => VideoRange::DolbyVision,
         _ => VideoRange::Sdr,
     };
@@ -330,7 +332,9 @@ pub(crate) fn stream(d: &MediaStreamDto) -> MediaStream {
             .clone()
             .or_else(|| d.title.clone())
             .unwrap_or_default(),
+        title: d.title.clone().filter(|t| !t.is_empty()),
         channels: d.channels,
+        bitrate: d.bit_rate,
         width: d.width,
         height: d.height,
         bit_depth: d.bit_depth,
@@ -475,6 +479,10 @@ mod tests {
         assert_eq!(s.transcode_reasons, vec!["ContainerNotSupported"]);
         assert_eq!(s.video().unwrap().codec, "hevc");
         assert_eq!(s.video().unwrap().range, VideoRange::DolbyVision);
+        // Profile 5: no other picture in the file.
+        let only = serde_json::from_str(&json.replace("DOVIWithHDR10", "DOVI")).unwrap();
+        let range = media_source(&only).video().unwrap().range;
+        assert_eq!(range, VideoRange::DolbyVisionOnly);
         assert_eq!(s.stream(1).unwrap().language, None);
         assert!(s.stream(2).unwrap().delivery_url.is_some());
         assert_eq!(s.attachments.len(), 2);

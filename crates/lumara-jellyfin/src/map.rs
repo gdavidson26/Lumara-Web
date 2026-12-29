@@ -1,6 +1,6 @@
 //! Translation from Jellyfin DTOs to Lumara's server-neutral model.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use lumara_core::model::{
     Chapter, Credit, EpisodeInfo, ImageKind, ImageRef, ItemKind, Library, LibraryKind, MediaItem,
@@ -67,7 +67,7 @@ pub fn library_kind(collection_type: Option<&str>) -> LibraryKind {
 }
 
 fn blurhash(
-    hashes: &HashMap<String, HashMap<String, Option<String>>>,
+    hashes: &BTreeMap<String, BTreeMap<String, Option<String>>>,
     image_type: &str,
     tag: &str,
 ) -> Option<String> {
@@ -83,7 +83,7 @@ fn image(
     kind: ImageKind,
     image_type: &str,
     tag: &str,
-    hashes: &HashMap<String, HashMap<String, Option<String>>>,
+    hashes: &BTreeMap<String, BTreeMap<String, Option<String>>>,
 ) -> ImageRef {
     ImageRef {
         item_id: item_id.to_string(),
@@ -185,6 +185,7 @@ pub fn media_item(d: &BaseItemDto) -> MediaItem {
             series_name: d.series_name.clone().unwrap_or_default(),
             season: d.parent_index_number,
             episode: d.index_number,
+            season_id: d.season_id.clone(),
         }),
         _ => None,
     };
@@ -226,7 +227,7 @@ pub fn media_item(d: &BaseItemDto) -> MediaItem {
         series_primary,
         episode,
         user,
-        people: d.people.iter().map(credit).collect(),
+        people: credits(&d.people),
         child_count: d.child_count,
         streams: d
             .media_streams
@@ -316,10 +317,34 @@ pub fn media_item(d: &BaseItemDto) -> MediaItem {
 }
 
 /// A provider id by name, case-insensitively (servers write "Imdb" or "IMDB").
-fn provider(ids: &HashMap<String, String>, name: &str) -> Option<String> {
+fn provider(ids: &BTreeMap<String, String>, name: &str) -> Option<String> {
     ids.iter()
         .find(|(k, v)| k.eq_ignore_ascii_case(name) && !v.trim().is_empty())
         .map(|(_, v)| v.trim().to_string())
+}
+
+/// The cast and crew, one entry a person: someone who wrote and directed is
+/// listed once, with both jobs, instead of twice in the same row.
+fn credits(people: &[BaseItemPerson]) -> Vec<Credit> {
+    let mut out: Vec<Credit> = Vec::with_capacity(people.len());
+    for p in people {
+        let c = credit(p);
+        let Some(had) = out.iter_mut().find(|o| o.id == c.id) else {
+            out.push(c);
+            continue;
+        };
+        // Also a regular: no longer a surprise to hide.
+        had.guest &= c.guest;
+        match (&mut had.role, c.role) {
+            (Some(a), Some(b)) if !a.split(", ").any(|r| r == b) => {
+                a.push_str(", ");
+                a.push_str(&b);
+            }
+            (a @ None, b) => *a = b,
+            _ => {}
+        }
+    }
+    out
 }
 
 fn credit(p: &BaseItemPerson) -> Credit {
@@ -373,6 +398,28 @@ pub fn version_supported(v: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_entry_a_person_with_every_job() {
+        let json = r#"{"Id":"m1","Name":"Film","Type":"Movie","People":[
+            {"Id":"a","Name":"Ann","Role":"Mara","Type":"GuestStar"},
+            {"Id":"b","Name":"Bo","Type":"Director"},
+            {"Id":"b","Name":"Bo","Type":"Writer"},
+            {"Id":"b","Name":"Bo","Type":"Writer"},
+            {"Id":"a","Name":"Ann","Role":"Ada","Type":"Actor"}]}"#;
+        let d: BaseItemDto = serde_json::from_str(json).unwrap();
+        let got: Vec<_> = credits(&d.people)
+            .into_iter()
+            .map(|c| (c.id, c.role.unwrap_or_default(), c.guest))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a".to_string(), "Mara, Ada".to_string(), false),
+                ("b".to_string(), "Director, Writer".to_string(), false)
+            ]
+        );
+    }
 
     #[test]
     fn episode_borrows_series_images_and_blurhash() {

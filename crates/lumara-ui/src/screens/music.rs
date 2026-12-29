@@ -6,8 +6,10 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
+use lumara_core::model::LibraryKind;
 
 use crate::app::{Route, use_initial_focus};
+use crate::components::{Button, EmptyState};
 use crate::focus::Focusable;
 use crate::i18n::t;
 use crate::icons::{Icon, IconView};
@@ -28,10 +30,22 @@ pub fn Music() -> Element {
     let mut rect = use_signal(|| (0.0f64, 0.0f64));
     let mut drag = use_signal(|| None::<f64>);
     use_initial_focus("music-play");
+    let conn = crate::session::use_connection();
     let Some(song) = music.song() else {
+        let library = conn
+            .libraries
+            .read()
+            .as_ref()
+            .and_then(|l| l.iter().find(|x| x.kind == LibraryKind::Music))
+            .map(|l| l.id.clone());
         return rsx! {
-            div { class: "lm-empty",
-                p { class: "lm-hint", "{t(\"music.nothing_playing\")}" }
+            EmptyState { icon: Icon::Music, title: t("music.nothing_title").to_string(), text: t("music.nothing_playing").to_string(),
+                if let Some(id) = library {
+                    Button { id: "music-play", primary: true, label: t("music.browse").to_string(),
+                        onactivate: move |_| { nav.push(Route::Library { id: id.clone() }); } }
+                } else {
+                    Button { id: "music-play", primary: true, label: t("common.back").to_string(), onactivate: move |_| crate::app::go_back() }
+                }
             }
         };
     };

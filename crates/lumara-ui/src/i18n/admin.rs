@@ -174,7 +174,7 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("admin.log_failed", "Couldn't load this log file."),
     // Plugins: installed
     ("admin.plugins_installed", "Installed"),
-    ("admin.plugins_catalog", "Catalogue"),
+    ("admin.plugins_catalog", "Catalog"),
     ("admin.plugins_repos", "Repositories"),
     ("admin.no_plugins", "No plugins are installed."),
     ("admin.plugin.active", "Running"),
@@ -194,7 +194,7 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("admin.plugin_remove_title", "Remove {name}?"),
     (
         "admin.plugin_remove_body",
-        "The server removes it at the next restart. You can install it again from the catalogue.",
+        "The server removes it at the next restart. You can install it again from the catalog.",
     ),
     (
         "admin.plugin_removed",
@@ -208,10 +208,10 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("admin.update_named", "Update {name}"),
     ("admin.update_named_to", "Update {name} to {version}"),
     ("admin.update_available", "Version {v} available"),
-    // Plugins: catalogue
+    // Plugins: catalog
     (
         "admin.catalog_loading",
-        "Loading the catalogue. The server is reading its repositories.",
+        "Loading the catalog. The server is reading its repositories.",
     ),
     (
         "admin.catalog_failed",
@@ -246,19 +246,16 @@ pub(super) const EN: &[(&str, &str)] = &[
     // Plugins: repositories
     (
         "admin.repos_intro",
-        "The server builds its catalogue from these addresses.",
+        "The server builds its catalog from these addresses.",
     ),
-    (
-        "admin.repos_none",
-        "No repositories. The catalogue is empty.",
-    ),
-    ("admin.repo_enabled", "Use in catalogue"),
+    ("admin.repos_none", "No repositories. The catalog is empty."),
+    ("admin.repo_enabled", "Use in catalog"),
     ("admin.repo_remove", "Remove"),
     ("admin.repo_remove_named", "Remove the {name} repository"),
     ("admin.repo_remove_title", "Remove {name}?"),
     (
         "admin.repo_remove_body",
-        "Its plugins leave the catalogue. Plugins you already installed from it stay installed but won't get updates.",
+        "Its plugins leave the catalog. Plugins you already installed from it stay installed but won't get updates.",
     ),
     ("admin.repo_add", "Add a repository"),
     ("admin.repo_name", "Name"),

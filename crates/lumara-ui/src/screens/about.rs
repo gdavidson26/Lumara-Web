@@ -4,6 +4,8 @@
 //! - **Lumara Web:** the released version from `platforms/web/VERSION`
 //!   (written by `cargo xtask release web`). The Cargo crate version stays
 //!   0.0.0 across the workspace, so it can't be used here.
+//!   An installed TV app has a version of its own and shows that one.
+//! - **This TV:** model and system version, in an installed TV app.
 //! - **Lumara Companion:** the plugin's own version, from `/Lumara/Info`
 //!   ("1.0.2.12" is version 1.0.2, built for Jellyfin 12). "Not installed"
 //!   when the server has no plugin.
@@ -43,11 +45,26 @@ pub fn plugin_version(raw: &str) -> (String, Option<String>) {
     (parts[..3].join("."), jellyfin)
 }
 
+/// "65UN6950ZUA · webOS 5", or the half that's known.
+fn tv_line(tv: &lumara_platform::tv::TvModel) -> Option<String> {
+    let parts: Vec<&str> = [tv.model.trim(), tv.system.as_str()]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// The About panel.
 #[component]
 pub fn About() -> Element {
     let conn = use_connection();
     let hosted = use_hook(lumara_platform::hosted::hosted_server);
+    // "1.0.1", or a test build's own number.
+    let installed = use_hook(|| {
+        lumara_platform::packaged::version()?;
+        Some(crate::whats_new::named(&crate::whats_new::installed().stamp).name)
+    });
+    let tv = use_hook(|| lumara_platform::tv::tv_model().and_then(|m| tv_line(&m)));
     let mut confirm = use_signal(|| false);
     // Server facts and the plugin version, fetched once when the panel opens.
     let facts = use_resource(move || async move {
@@ -82,8 +99,19 @@ pub fn About() -> Element {
     rsx! {
         dl { class: "lm-about",
             div { class: "lm-about-row",
-                dt { "{t(\"about.app\")}" }
-                dd { "{app_version()}" }
+                if let Some(v) = installed {
+                    dt { "{t(\"app.name\")}" }
+                    dd { "{v}" }
+                } else {
+                    dt { "{t(\"about.app\")}" }
+                    dd { "{app_version()}" }
+                }
+            }
+            if let Some(line) = tv {
+                div { class: "lm-about-row",
+                    dt { "{t(\"about.tv\")}" }
+                    dd { "{line}" }
+                }
             }
             div { class: "lm-about-row",
                 dt { "{t(\"about.plugin\")}" }
@@ -128,6 +156,22 @@ mod tests {
         assert!(!v.is_empty());
         assert_eq!(v.split('.').count(), 3, "{v}");
         assert!(v.split('.').all(|p| p.parse::<u32>().is_ok()), "{v}");
+    }
+
+    #[test]
+    fn the_tv_line_shows_what_is_known() {
+        let tv = |model: &str, system: &str| {
+            tv_line(&lumara_platform::tv::TvModel {
+                model: model.into(),
+                system: system.into(),
+            })
+        };
+        assert_eq!(
+            tv("65UN6950ZUA", "webOS 5").as_deref(),
+            Some("65UN6950ZUA · webOS 5")
+        );
+        assert_eq!(tv("", "webOS 26").as_deref(), Some("webOS 26"));
+        assert_eq!(tv("", ""), None);
     }
 
     #[test]

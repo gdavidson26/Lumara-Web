@@ -1,6 +1,6 @@
 //! Home screen.
 //!
-//! - Signed out: a welcome panel that leads to "Connect a server".
+//! - Signed out: choosing a server (`crate::screens::entry`).
 //! - Signed in: an optional spotlight banner taking turns between the newest
 //!   films and shows (see `spotlight`), and the
 //!   rows chosen in Settings → Home screen, in the chosen order. Each row
@@ -8,12 +8,16 @@
 //!   if it ends up empty (e.g. nothing in progress). The personalised rows
 //!   come from the on-device taste engine (see `taste_rows`).
 
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use dioxus::prelude::*;
 use lumara_core::model::{ItemQuery, LibraryKind, MediaItem, SortOrder};
 
-use crate::app::{Route, use_initial_focus};
+use crate::app::use_initial_focus;
 use crate::companion::use_companion;
-use crate::components::{Button, CardStyle, PlaceholderCard, Row};
+use crate::components::{CardStyle, PlaceholderCard, Row};
 use crate::i18n::{row_label, t};
 use crate::media::{LibraryCard, MediaCard};
 use crate::screens::spotlight::Spotlight;
@@ -22,6 +26,47 @@ use crate::state::use_app;
 
 /// Cards per home row.
 const ROW_LIMIT: u32 = 20;
+
+/// Places held for cards while a row loads.
+const HELD: usize = 6;
+
+/// Pause before the rows below the fold are added at start-up, long enough for
+/// the splash to fade out undisturbed.
+const REST_AFTER: Duration = Duration::from_millis(400);
+
+/// Whether this is the first Home since a TV app was opened. It's put together
+/// piece by piece (see [`use_rows_shown`] and [`crate::pace`]).
+fn use_first_home() -> bool {
+    static OPENED: AtomicBool = AtomicBool::new(false);
+    use_hook(|| !OPENED.swap(true, Ordering::Relaxed) && lumara_platform::packaged::is_packaged())
+}
+
+/// How many of `total` rows to draw. In a TV app, the first Home after opening
+/// (`arriving`) has `start` rows and gets the others one by one, with a pause
+/// after the `first` few, which fill the screen: building them all took a 2020
+/// LG about a second longer. Later visits get every row at once: by then the
+/// code is loaded. So does Lumara Web, where a tall window would show the rows
+/// arriving.
+fn use_rows_shown(arriving: bool, start: usize, first: usize, total: usize) -> usize {
+    let mut shown = use_signal(|| if arriving { start } else { usize::MAX });
+    use_future(move || async move {
+        while *shown.peek() < total {
+            if *shown.peek() == first {
+                crate::time::sleep(REST_AFTER).await;
+            }
+            // A key press and the pictures get their turn in between.
+            crate::pace::turn(true).await;
+            let next = *shown.peek() + 1;
+            shown.set(next);
+        }
+        // Rows switched on later in Settings appear straight away.
+        if *shown.peek() != usize::MAX {
+            shown.set(usize::MAX);
+        }
+    });
+    let shown = *shown.read();
+    shown.min(total)
+}
 
 /// The Home screen.
 #[component]
@@ -32,40 +77,7 @@ pub fn Home() -> Element {
         Status::Restoring => {
             rsx! { crate::fault::screens::Loading { text: t("home.restoring").to_string() } }
         }
-        Status::SignedOut => rsx! { Welcome {} },
-    }
-}
-
-#[component]
-fn Welcome() -> Element {
-    let nav = navigator();
-    let state = use_app();
-    use_initial_focus("hero-connect");
-    let style = card_style(&state);
-    // Served by the Companion plugin: the server is known, so it's just sign-in.
-    let hosted = use_hook(|| lumara_platform::hosted::hosted_server().is_some());
-    let (body, action) = if hosted {
-        ("home.welcome.body_hosted", "accounts.sign_in")
-    } else {
-        ("home.welcome.body", "home.welcome.connect")
-    };
-    rsx! {
-        div { class: "lm-hero lm-glass",
-            h1 { "{t(\"home.welcome.title\")}" }
-            p { "{t(body)}" }
-            Button { id: "hero-connect", label: t(action).to_string(), primary: true,
-                onactivate: move |_| { nav.push(Route::Connect {}); } }
-            Button { id: "hero-customize", label: t("home.welcome.customize").to_string(),
-                onactivate: move |_| { nav.push(Route::Settings { section: "home".into() }); } }
-        }
-        // Placeholder rows show the layout settings even before signing in.
-        for row in home_rows(&state) {
-            Row { key: "{row}", id: row.clone(), title: row_label(&row).to_string(),
-                for i in 0..8 {
-                    PlaceholderCard { key: "{row}-{i}", id: format!("{row}-{i}"), group: row.clone(), style }
-                }
-            }
-        }
+        Status::SignedOut => rsx! { crate::screens::entry::Entry {} },
     }
 }
 
@@ -96,11 +108,22 @@ fn SignedInHome() -> Element {
     if crate::kids::use_kids().locked() {
         rows.retain(|r| r != "watchlist" && r != "discover_trending");
     }
-    use_initial_focus(if hero_on { "hero-details" } else { "" });
+    // Next up joins Continue watching (a choice on TVs), which has to be there.
+    let joined = state.form() == crate::form::FormFactor::Tv
+        && state.flag("home.combine_resume", false)
+        && rows.iter().any(|r| r == "continue_watching");
+    if joined {
+        rows.retain(|r| r != "next_up");
+    }
+    use_initial_focus(if hero_on { "hero-play" } else { "" });
     // Load the library list once; the spotlight and rows read it from the
     // connection instead of each asking the server.
     let mut conn = use_connection();
     use_future(move || async move { conn.ensure_libraries().await });
+    let arriving = use_first_home();
+    // Without the spotlight, the first card has to be there for the remote.
+    let (start, first) = if hero_on { (0, 2) } else { (4, 4) };
+    let shown = use_rows_shown(arriving, start, first, rows.len());
     let hero_count = state
         .resolve("home.hero_count")
         .and_then(|r| r.value.as_int())
@@ -119,7 +142,7 @@ fn SignedInHome() -> Element {
                 Spotlight { key: "{k}-{hero_mix}", count: k, interval: hero_interval, mix: hero_mix.clone() }
             }
         }
-        for row in rows {
+        for row in rows.into_iter().take(shown) {
             if row == "bookmarks" {
                 crate::screens::bookmarks_row::BookmarksRow { key: "{row}" }
             } else if row == "server_lists" {
@@ -134,7 +157,7 @@ fn SignedInHome() -> Element {
                 crate::requests::cards::DiscoverRowView { key: "{row}", row: lumara_integrations::DiscoverRow::Trending,
                     title: crate::i18n::row_label("discover_trending").to_string() }
             } else {
-                HomeRow { key: "{row}", row: row.clone() }
+                HomeRow { key: "{row}", row: row.clone(), joined, arriving, plain: arriving && hero_on }
             }
         }
     }
@@ -151,11 +174,7 @@ pub fn meta_line(item: &MediaItem) -> String {
         parts.push(y.to_string());
     }
     if let Some(m) = item.runtime_minutes {
-        parts.push(if m >= 60 {
-            format!("{}h {}m", m / 60, m % 60)
-        } else {
-            format!("{m} min")
-        });
+        parts.push(crate::time::runtime(m));
     }
     if let Some(r) = &item.official_rating {
         parts.push(r.clone());
@@ -166,16 +185,41 @@ pub fn meta_line(item: &MediaItem) -> String {
     parts.join(" · ")
 }
 
+/// Continue watching with what's up next behind it. A show that's already
+/// there, in the middle of an episode, isn't offered a second time.
+fn resume_and_next(resume: Vec<MediaItem>, next: Vec<MediaItem>) -> Vec<MediaItem> {
+    let show = |i: &MediaItem| i.episode.as_ref().map(|e| e.series_id.clone());
+    let started: Vec<_> = resume.iter().filter_map(show).collect();
+    let fresh = next
+        .into_iter()
+        .filter(|i| show(i).is_none_or(|s| !started.contains(&s)));
+    let mut all: Vec<MediaItem> = Vec::with_capacity(resume.len());
+    for item in resume.iter().cloned().chain(fresh) {
+        if !all.iter().any(|a| a.id == item.id) {
+            all.push(item);
+        }
+    }
+    all
+}
+
 /// One home row, loaded independently.
 #[component]
-fn HomeRow(row: String) -> Element {
+fn HomeRow(
+    row: String,
+    /// Continue watching also holds what's up next.
+    joined: bool,
+    /// Its cards come one by one.
+    arriving: bool,
+    /// The remote skips the places held for them (it starts on the spotlight).
+    plain: bool,
+) -> Element {
     let conn = use_connection();
     let companion = use_companion();
     let state = use_app();
     let style = card_style(&state);
     let row_for_load = row.clone();
     let actions = crate::item_actions::use_item_actions();
-    let data = use_resource(move || {
+    let data = use_resource(use_reactive!(|joined| {
         let row = row_for_load.clone();
         // Reload after a change from the actions menu (watched, favorite...).
         let _ = actions.revision.read();
@@ -202,6 +246,15 @@ fn HomeRow(row: String) -> Element {
             let libs = libs.unwrap_or_default();
             let lib_of = |kind: LibraryKind| libs.iter().find(|l| l.kind == kind).cloned();
             let items = match row.as_str() {
+                "continue_watching" if joined => {
+                    let (resume, next) = futures_util::future::join(
+                        server.continue_watching(ROW_LIMIT),
+                        server.next_up(ROW_LIMIT),
+                    )
+                    .await;
+                    // What's up next is an extra: without it, the row stays.
+                    resume_and_next(resume.ok()?, next.unwrap_or_default())
+                }
                 "continue_watching" => server.continue_watching(ROW_LIMIT).await.ok()?,
                 "next_up" => server.next_up(ROW_LIMIT).await.ok()?,
                 "recently_added_movies" | "recently_added_shows" | "recently_added_music" => {
@@ -233,9 +286,9 @@ fn HomeRow(row: String) -> Element {
                 "libraries" => return Some(RowData::Libraries(libs.clone())),
                 _ => return None,
             };
-            Some(RowData::Items(items))
+            Some(RowData::Items(items.into()))
         }
-    });
+    }));
     let title = row_label(&row).to_string();
     // Continue watching and Next up also leave out titles the viewer removed
     // from those rows (Companion plugin); other rows only skip hidden ones.
@@ -247,25 +300,47 @@ fn HomeRow(row: String) -> Element {
             companion.visible(i)
         }
     };
-    match data.read().clone() {
-        None | Some(Some(RowData::Loading)) => rsx! {
-            Row { id: row.clone(), title,
-                for i in 0..6 { PlaceholderCard { key: "{i}", id: format!("{row}-ph-{i}"), group: row.clone(), style } }
-            }
-        },
+    let data = data.read().clone();
+    let total = match &data {
+        Some(Some(RowData::Items(items))) => items.iter().filter(|i| shows(i)).count(),
+        _ => 0,
+    };
+    let loading = matches!(data, None | Some(Some(RowData::Loading)));
+    match data {
         Some(None) => rsx! {},
-        Some(Some(RowData::Items(items))) if !items.iter().any(shows) => rsx! {},
-        Some(Some(RowData::Items(items))) => {
+        Some(Some(RowData::Items(_))) if total == 0 => rsx! {},
+        None | Some(Some(RowData::Loading | RowData::Items(_))) => {
+            let items = match data {
+                Some(Some(RowData::Items(items))) => items,
+                _ => Rc::from([]),
+            };
+            let watching = row == "continue_watching" || row == "next_up";
             // Rows of episodes read better as landscape stills.
-            let row_style = if row == "continue_watching" || row == "next_up" {
+            let row_style = if watching {
                 CardStyle::Landscape
             } else {
                 style
             };
+            // A choice on TVs: OK plays these instead of opening their page.
+            let at_once = watching
+                && state.form() == crate::form::FormFactor::Tv
+                && state.flag("home.play_at_once", false);
+            let from = move |i: &MediaItem| {
+                at_once.then(|| {
+                    crate::viewing::resume_from(&state, i.user.resume_seconds.unwrap_or(0))
+                })
+            };
             rsx! {
                 Row { id: row.clone(), title,
-                    for item in items.into_iter().filter(|i| shows(i)) {
-                        MediaCard { key: "{item.id}", item: item.clone(), style: row_style, group: row.clone() }
+                    for (i, item) in items.iter().filter(|i| shows(i)).enumerate() {
+                        // Without the spotlight the remote is on the first card's
+                        // place, so that card takes over from it at once.
+                        crate::pace::Arriving { key: "{item.id}", now: !arriving || (i == 0 && !plain), held: (i < HELD).then_some(row_style),
+                            MediaCard { item: item.clone(), style: row_style, group: row.clone(), play_from: from(item) }
+                        }
+                    }
+                    for i in 0..if loading { HELD } else { 0 } {
+                        PlaceholderCard { key: "ph-{i}", id: format!("{row}-ph-{i}"), group: row.clone(), style: row_style, plain }
                     }
                 }
             }
@@ -283,6 +358,37 @@ fn HomeRow(row: String) -> Element {
 enum RowData {
     /// Waiting for shared data (the library list).
     Loading,
-    Items(Vec<MediaItem>),
+    /// Shared: the row is drawn several times while Home settles.
+    Items(Rc<[MediaItem]>),
     Libraries(Vec<lumara_core::model::Library>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::test_item;
+    use lumara_core::model::{EpisodeInfo, ItemKind};
+
+    fn episode(id: &str, show: &str) -> MediaItem {
+        let mut item = test_item(id, ItemKind::Episode);
+        item.episode = Some(EpisodeInfo {
+            series_id: show.into(),
+            series_name: show.into(),
+            season: Some(1),
+            episode: Some(1),
+            season_id: None,
+        });
+        item
+    }
+
+    #[test]
+    fn next_episodes_follow_what_was_started() {
+        let resume = vec![episode("a1", "a"), test_item("film", ItemKind::Movie)];
+        let next = vec![episode("a2", "a"), episode("b1", "b"), episode("a1", "a")];
+        let ids: Vec<_> = resume_and_next(resume, next)
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(ids, ["a1", "film", "b1"]);
+    }
 }

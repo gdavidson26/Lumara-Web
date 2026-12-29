@@ -12,7 +12,7 @@
 //! 4. **Video conversion**: the server re-encodes video. Always shows why, and
 //!    is refused outright when "Never convert video" is on.
 
-use lumara_core::playback::{MediaSource, PlayMethod, StreamKind};
+use lumara_core::playback::{MediaSource, PlayMethod, StreamKind, VideoRange};
 
 use crate::caps::{AudioCodec, Container, DeviceCapabilities, VideoCodec};
 use crate::profile::PlaybackPrefs;
@@ -179,6 +179,27 @@ pub enum PlanError {
     NoPlayableStream,
 }
 
+/// Whether the server's stream carries a Dolby Vision picture untouched.
+///
+/// A TV may show Dolby Vision from MP4 but not from MKV. The server then names
+/// the dynamic range as its reason, which usually means converting the picture,
+/// yet it only repackages: the stream address lists the ranges it may copy
+/// (`hevc-rangetype=SDR,...,DOVI`). Seen with Jellyfin 10.11.11 and 12.4, whose
+/// FFmpeg then ran with `-codec:v:0 copy -tag:v:0 dvh1`.
+fn keeps_dolby_vision(source: &MediaSource, url: &str) -> bool {
+    let Some(video) = source.video() else {
+        return false;
+    };
+    if video.range != VideoRange::DolbyVisionOnly {
+        return false;
+    }
+    let name = format!("{}-rangetype=", video.codec);
+    url.to_ascii_lowercase()
+        .split(['?', '&'])
+        .filter_map(|part| part.strip_prefix(&name))
+        .any(|ranges| ranges.replace("%2c", ",").split(',').any(|r| r == "dovi"))
+}
+
 /// Chooses the rung for a source the server has already evaluated.
 pub fn decide(source: &MediaSource, prefs: &PlaybackPrefs) -> Result<Plan, PlanError> {
     if source.supports_direct_play {
@@ -193,10 +214,15 @@ pub fn decide(source: &MediaSource, prefs: &PlaybackPrefs) -> Result<Plan, PlanE
     };
 
     let mut reasons: Vec<Reason> = Vec::new();
+    let repackaged = keeps_dolby_vision(source, &url);
     for r in source
         .transcode_reasons
         .iter()
         .map(|s| Reason::from_server(s))
+        .map(|r| match r {
+            Reason::DynamicRange if repackaged => Reason::Container,
+            r => r,
+        })
     {
         if !reasons.contains(&r) {
             reasons.push(r);
@@ -241,27 +267,31 @@ pub fn decide(source: &MediaSource, prefs: &PlaybackPrefs) -> Result<Plan, PlanE
 /// The server decides from our profile, but we've seen it answer "direct
 /// play" for files the profile excludes (a codec the browser can't decode),
 /// which ends in a frozen first frame. So before trusting the answer, check
-/// the container, video codec and chosen audio codec ourselves. Browsers also
-/// can't switch audio tracks inside a file, so a non-default audio choice
-/// can't be direct played either. Returns false when the caller should ask
-/// again with direct play turned off.
+/// the container, video codec and chosen audio codec ourselves. The file must
+/// also be able to play with that track (see [`crate::tracks`]): most devices
+/// can't switch inside a file. Returns false when the caller should ask again
+/// with direct play turned off.
 pub fn direct_play_holds(
     source: &MediaSource,
     caps: &DeviceCapabilities,
     audio: Option<u32>,
 ) -> bool {
     let containers: Vec<&str> = source.container.split(',').map(str::trim).collect();
-    let video_container_ok = caps
-        .containers
-        .iter()
-        .any(|c: &Container| c.server_names().split(',').any(|n| containers.contains(&n)));
+    let is_in = |c: &Container| c.server_names().split(',').any(|n| containers.contains(&n));
+    let video_container_ok = caps.containers.iter().any(is_in);
     let video_ok = match source.video() {
         None => true,
         Some(v) => VideoCodec::ALL
             .iter()
             .find(|c| c.server_name() == v.codec)
             .and_then(|c| caps.direct(*c))
-            .is_some_and(|s| v.bit_depth.unwrap_or(8) <= u32::from(s.max_bit_depth)),
+            .is_some_and(|s| {
+                // Dolby Vision and nothing else shows wrong colors anywhere
+                // it isn't decoded.
+                v.bit_depth.unwrap_or(8) <= u32::from(s.max_bit_depth)
+                    && (v.range != VideoRange::DolbyVisionOnly
+                        || caps.dolby_vision.iter().any(is_in))
+            }),
     };
     let chosen = audio.or(source.default_audio);
     let audio_stream = chosen
@@ -270,13 +300,22 @@ pub fn direct_play_holds(
     let audio_ok = match audio_stream {
         None => true,
         Some(a) => AudioCodec::ALL
-            .iter()
-            .any(|c| c.server_name() == a.codec && caps.direct_audio.contains(c)),
+            .into_iter()
+            .find(|c| c.server_name() == a.codec)
+            .is_some_and(|c| {
+                // Music files (no video) aren't held to a film's limits, as
+                // in the profile.
+                let film = source.video().is_some();
+                let most = caps.channel_limit(c).filter(|_| film);
+                let plays = if film {
+                    caps.film_audio(c)
+                } else {
+                    caps.direct_audio.contains(&c)
+                };
+                plays && a.channels.unwrap_or(2) <= most.unwrap_or(u32::MAX)
+            }),
     };
-    let track_ok = match (audio, source.default_audio) {
-        (Some(want), Some(default)) => want == default,
-        _ => true,
-    };
+    let track_ok = crate::tracks::file_offers(source, caps, chosen);
     // Music (no video stream) comes in its own containers (.mp3, .flac,
     // .m4a): check those against the audio codec instead of the video list,
     // or every song would be sent for conversion.
@@ -288,7 +327,20 @@ pub fn direct_play_holds(
             .is_some_and(|names| names.split(',').any(|n| containers.contains(&n))),
         _ => video_container_ok,
     };
-    container_ok && video_ok && audio_ok && track_ok
+    // What the player opens the film with decides whether it starts, not the
+    // chosen track. That's the first one or the default one, depending on the
+    // device, so neither may be a codec it only plays as music.
+    let starts = source.video().is_none()
+        || !source
+            .streams_of(StreamKind::Audio)
+            .filter(|a| !a.is_external)
+            .enumerate()
+            .filter(|(i, a)| *i == 0 || a.is_default)
+            .any(|(_, a)| {
+                let blocks = |c: &AudioCodec| c.server_name() == a.codec;
+                caps.music_only.iter().any(blocks)
+            });
+    container_ok && video_ok && audio_ok && track_ok && starts
 }
 
 #[cfg(test)]
@@ -442,7 +494,7 @@ mod tests {
     mod holds {
         use super::*;
         use crate::caps::tests::chrome_windows;
-        use lumara_core::playback::{MediaStream, VideoRange};
+        use lumara_core::playback::MediaStream;
 
         fn stream(index: u32, kind: StreamKind, codec: &str) -> MediaStream {
             MediaStream {
@@ -451,7 +503,9 @@ mod tests {
                 codec: codec.into(),
                 language: None,
                 display_title: String::new(),
+                title: None,
                 channels: None,
+                bitrate: None,
                 width: None,
                 height: None,
                 bit_depth: Some(8),
@@ -510,6 +564,57 @@ mod tests {
                 &no_mkv,
                 None
             ));
+        }
+
+        #[test]
+        fn dolby_vision_alone_needs_a_device_and_container_for_it() {
+            let mut caps = DeviceCapabilities::from_probe(&chrome_windows());
+            let film = |container: &str, range| {
+                let mut f = file(container, "hevc", &["aac"]);
+                f.streams[0].range = range;
+                f.streams[0].bit_depth = Some(10);
+                f
+            };
+            let mp4 = film("mov,mp4,m4a", VideoRange::DolbyVisionOnly);
+            assert!(!direct_play_holds(&mp4, &caps, None));
+            let with_hdr10 = film("mov,mp4,m4a", VideoRange::DolbyVision);
+            assert!(direct_play_holds(&with_hdr10, &caps, None));
+
+            caps.containers.push(Container::Mkv);
+            caps.dolby_vision = vec![Container::Mp4];
+            assert!(direct_play_holds(&mp4, &caps, None));
+            let mkv = film("mkv", VideoRange::DolbyVisionOnly);
+            assert!(!direct_play_holds(&mkv, &caps, None));
+        }
+
+        #[test]
+        fn repackaged_dolby_vision_is_not_a_conversion() {
+            let plan = |ranges: &str| {
+                let mut f = file("mkv", "hevc", &["eac3"]);
+                f.streams[0].range = VideoRange::DolbyVisionOnly;
+                f.supports_direct_play = false;
+                f.transcode_reasons = vec!["VideoRangeTypeNotSupported".into()];
+                f.transcoding_url = Some(format!(
+                    "/videos/1/master.m3u8?VideoCodec=h264,hevc&hevc-rangetype={ranges}&h264-rangetype=SDR"
+                ));
+                let never = PlaybackPrefs {
+                    never_transcode_video: true,
+                    ..Default::default()
+                };
+                decide(&f, &never)
+            };
+            for ranges in ["SDR,DOVIWithHDR10,DOVI", "SDR%2CDOVI"] {
+                let p = plan(ranges).unwrap();
+                assert_eq!(p.rung, Rung::DirectStream);
+                assert_eq!(p.reasons, [Reason::Container]);
+            }
+            // Only the kinds with another picture inside: this one is converted.
+            assert_eq!(
+                plan("SDR,DOVIWithHDR10"),
+                Err(PlanError::VideoConversionRefused(vec![
+                    Reason::DynamicRange
+                ]))
+            );
         }
 
         /// A song has no video stream and comes in a music container.

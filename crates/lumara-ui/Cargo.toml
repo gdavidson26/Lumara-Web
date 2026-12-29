@@ -19,7 +19,11 @@ lumara-secure = { workspace = true }
 lumara-taste = { workspace = true }
 serde = { workspace = true }
 url = { workspace = true }
-blurhash = "0.2"
+# Two requests at once before the profile screen (already in the tree through
+# Dioxus; MIT/Apache-2.0).
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# The Quick Connect QR code (MIT, no dependencies of its own).
+qrcodegen = "1.8"
 lumara-devtools = { workspace = true, optional = true }
 serde_json = { workspace = true }
 # default-features = false drops Dioxus's own hot-reload "devtools" websocket,
@@ -34,6 +38,10 @@ gloo-timers = { version = "0.3", features = ["futures"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", default-features = false, features = ["time"] }
+
+# Tests compare our own BlurHash decoder (`blur.rs`) with this one.
+[dev-dependencies]
+blurhash = "0.2"
 
 [features]
 default = []

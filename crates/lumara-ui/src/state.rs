@@ -58,7 +58,10 @@ impl AppState {
     /// Detects the device and loads saved settings. Called once by the root.
     pub fn init() -> Self {
         let device = lumara_platform::detect();
-        let caps = lumara_platform::capabilities(&device);
+        let mut caps = lumara_platform::capabilities(&device);
+        if crate::screens::about_updates::update_channel(device.platform).can_check() {
+            caps.insert(lumara_core::settings::Capability::UpdateChecks);
+        }
         let auto_tier = GlassTier::auto(device.engine.as_ref(), &caps);
         let settings = load_settings();
         let signals = lumara_platform::perf::signals();
@@ -104,6 +107,19 @@ impl AppState {
             self.signals.read().prefers_reduced_motion,
             *self.motion_step_downs.read(),
         )
+    }
+
+    /// The glass that Automatic means right now. A device that only gets the
+    /// simplest motion doesn't get live blur either: an LG from 2023 drew the
+    /// top bar at 31 frames a second with it and at 50 without.
+    pub fn automatic_glass(&self) -> GlassTier {
+        let motion = crate::motion::resolve(
+            "auto",
+            *self.perf.read(),
+            false,
+            *self.motion_step_downs.read(),
+        );
+        self.auto_tier.read().for_motion(motion)
     }
 
     /// The current platform.
@@ -229,7 +245,7 @@ impl AppState {
             &self.settings.read(),
             &ScopeContext::default(),
             self.platform(),
-            *self.auto_tier.read(),
+            self.automatic_glass(),
             self.synced.read().as_ref(),
             &self.signals.read(),
         );

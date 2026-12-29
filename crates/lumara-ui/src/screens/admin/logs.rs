@@ -18,14 +18,13 @@
 
 use std::rc::Rc;
 
-use dioxus::html::ScrollBehavior;
-use dioxus::html::geometry::PixelsVector2D;
 use dioxus::prelude::*;
 use lumara_core::admin::system::LogFile;
 
 use crate::components::{Button, ToggleChip};
 use crate::focus::{Focusable, TextField};
 use crate::i18n::t;
+use crate::reading::ReadingPane;
 use crate::screens::details::facts::file_size;
 use crate::session::use_connection;
 use crate::time::local_when;
@@ -247,12 +246,6 @@ fn LogBody(
     newest: bool,
     wrap: bool,
 ) -> Element {
-    let mut mounted = use_signal(|| None::<Rc<MountedData>>);
-    // Last scroll position and size, from scroll events, so key handling
-    // can answer at once whether Up should scroll or leave the box.
-    let mut top = use_signal(|| 0.0f64);
-    let mut page = use_signal(|| 400.0f64);
-    let mut max = use_signal(|| f64::MAX);
     let (shown, matched) = visible(&all, &query, problems, newest);
     let summary = if matched > shown.len() {
         t("admin.log_capped")
@@ -261,42 +254,15 @@ fn LogBody(
     } else {
         crate::i18n::count(matched, "admin.log_entry", "admin.log_entries")
     };
-    let onkey = Callback::new(move |key: String| {
-        let (at, step, end) = (*top.peek(), *page.peek() * 0.8, *max.peek());
-        let target = match key.as_str() {
-            "ArrowDown" if at < end - 1.0 => (at + step).min(end),
-            "ArrowUp" if at > 0.5 => (at - step).max(0.0),
-            _ => return false,
-        };
-        top.set(target);
-        if let Some(m) = mounted.peek().clone() {
-            spawn(async move {
-                let _ = m
-                    .scroll(PixelsVector2D::new(0.0, target), ScrollBehavior::Instant)
-                    .await;
-            });
-        }
-        true
-    });
     let class = if wrap { "lm-log lm-log-wrap" } else { "lm-log" };
     rsx! {
         p { class: "lm-hint", role: "status", "{summary}" }
         if shown.is_empty() {
             p { class: "lm-hint", "{t(\"admin.log_none_match\")}" }
         } else {
-            Focusable { id: "admin-log-body", group: "admin-log-body".to_string(), class: "lm-log-focus", role: "region",
-                label: t("admin.log_region").to_string(), onkey,
-                div { class: "{class}",
-                    onmounted: move |e: MountedEvent| mounted.set(Some(e.data())),
-                    onscroll: move |e: ScrollEvent| {
-                        let d = e.data();
-                        top.set(d.scroll_top());
-                        page.set(f64::from(d.client_height()));
-                        max.set(f64::from(d.scroll_height() - d.client_height()).max(0.0));
-                    },
-                    for (n, e) in shown.into_iter().enumerate() {
-                        pre { key: "{n}", class: "lm-log-entry", "data-level": e.level.attr(), "{e.text}" }
-                    }
+            ReadingPane { id: "admin-log-body", label: t("admin.log_region").to_string(), class,
+                for (n, e) in shown.into_iter().enumerate() {
+                    pre { key: "{n}", class: "lm-log-entry", "data-level": e.level.attr(), "{e.text}" }
                 }
             }
         }

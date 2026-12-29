@@ -5,8 +5,6 @@
 use lumara_core::model::{ItemKind, MediaItem};
 use lumara_core::playback::{MediaStream, StreamKind, VideoRange};
 
-use crate::i18n::t;
-
 /// "4 May 2022" from `YYYY-MM-DD` (in the device's own format on the web).
 pub fn long_date(iso: &str) -> Option<String> {
     // A month or day out of range is a bad date from the server: show none.
@@ -32,25 +30,23 @@ pub fn file_size(bytes: u64) -> String {
     }
 }
 
-/// Release date, critics' score and file size, as short phrases. (Genres
-/// and studios are links of their own, see `TagLinks`.)
-pub fn detail_facts(item: &MediaItem) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(d) = item.premiere.as_deref().and_then(long_date) {
-        let key = if item.kind == ItemKind::Episode {
-            "details.aired"
-        } else {
-            "details.released"
-        };
-        out.push(t(key).replace("{d}", &d));
-    }
-    if let Some(c) = item.critic_rating.filter(|c| *c > 0.0) {
-        out.push(t("details.critics").replace("{n}", &format!("{c:.0}")));
-    }
-    if let Some(b) = item.file_size {
-        out.push(file_size(b));
-    }
-    out
+/// The formats people look for, for the top of a title's page: 4K, HDR and
+/// object-based sound. The rest (1080p, codecs, plain surround) is in About,
+/// see [`format_badges`].
+pub fn highlights(streams: &[MediaStream]) -> Vec<String> {
+    const WORTH_IT: [&str; 5] = ["4K", "Dolby Vision", "HDR10", "HLG", "DTS:X"];
+    format_badges(streams)
+        .into_iter()
+        .filter_map(|b| {
+            if b.starts_with("Dolby Atmos") {
+                return Some("Dolby Atmos".to_string());
+            }
+            WORTH_IT
+                .iter()
+                .find(|w| b == **w || (**w == "DTS:X" && b.starts_with(**w)))
+                .map(|w| w.to_string())
+        })
+        .collect()
 }
 
 /// Links to the title on public databases (IMDb, TMDB, TVDB, Letterboxd).
@@ -97,20 +93,14 @@ pub fn format_badges(streams: &[MediaStream]) -> Vec<String> {
         let res = crate::media::quality_label(v.width.unwrap_or(0), v.height.unwrap_or(0));
         out.extend(res.map(str::to_string));
         match v.range {
-            VideoRange::DolbyVision => out.push("Dolby Vision".into()),
+            VideoRange::DolbyVision | VideoRange::DolbyVisionOnly => {
+                out.push("Dolby Vision".into())
+            }
             VideoRange::Hdr10 => out.push("HDR10".into()),
             VideoRange::Hlg => out.push("HLG".into()),
             VideoRange::Sdr => {}
         }
-        let codec = match v.codec.as_str() {
-            "hevc" | "h265" => "HEVC".to_string(),
-            "h264" | "avc" => "H.264".to_string(),
-            "av1" => "AV1".to_string(),
-            "vp9" => "VP9".to_string(),
-            "mpeg2video" => "MPEG-2".to_string(),
-            "vc1" => "VC-1".to_string(),
-            other => other.to_uppercase(),
-        };
+        let codec = video_codec_name(&v.codec);
         if !codec.is_empty() {
             out.push(codec);
         }
@@ -124,34 +114,70 @@ pub fn format_badges(streams: &[MediaStream]) -> Vec<String> {
         },
     );
     if let Some(a) = audio {
-        let profile = a.profile.as_deref().unwrap_or("").to_ascii_lowercase();
-        let name = if profile.contains("atmos") {
-            "Dolby Atmos".to_string()
-        } else {
-            match a.codec.as_str() {
-                "truehd" => "Dolby TrueHD".to_string(),
-                "eac3" => "Dolby Digital+".to_string(),
-                "ac3" => "Dolby Digital".to_string(),
-                "dts" if profile.contains("ma") => "DTS-HD MA".to_string(),
-                "dts" if profile.contains("x") => "DTS:X".to_string(),
-                "dts" => "DTS".to_string(),
-                "aac" => "AAC".to_string(),
-                "flac" => "FLAC".to_string(),
-                other => other.to_uppercase(),
-            }
-        };
-        let channels = match a.channels {
-            Some(8) => " 7.1",
-            Some(6) => " 5.1",
-            Some(2) => " stereo",
-            Some(1) => " mono",
-            _ => "",
-        };
+        let name = audio_name(a);
         if !name.is_empty() {
-            out.push(format!("{name}{channels}"));
+            out.push(name);
         }
     }
     out
+}
+
+/// A video codec as people know it: "HEVC", "H.264".
+pub fn video_codec_name(codec: &str) -> String {
+    match codec {
+        "hevc" | "h265" => "HEVC".to_string(),
+        "h264" | "avc" => "H.264".to_string(),
+        "av1" => "AV1".to_string(),
+        "vp9" => "VP9".to_string(),
+        "mpeg2video" => "MPEG-2".to_string(),
+        "vc1" => "VC-1".to_string(),
+        other => other.to_uppercase(),
+    }
+}
+
+/// An audio track's format and speakers: "Dolby Atmos 7.1", "AAC stereo".
+/// Empty when the server doesn't name the format.
+pub fn audio_name(a: &MediaStream) -> String {
+    let profile = a.profile.as_deref().unwrap_or("").to_ascii_lowercase();
+    let name = if profile.contains("atmos") {
+        "Dolby Atmos".to_string()
+    } else {
+        match a.codec.as_str() {
+            "dts" if profile.contains("ma") => "DTS-HD MA".to_string(),
+            "dts" if profile.contains("x") => "DTS:X".to_string(),
+            other => plain_audio_name(other),
+        }
+    };
+    with_speakers(name, a.channels)
+}
+
+/// A sound format by its codec alone: "AAC 5.1", for what a server converts to.
+pub fn audio_codec_name(codec: &str, channels: Option<u32>) -> String {
+    with_speakers(plain_audio_name(codec), channels)
+}
+
+fn plain_audio_name(codec: &str) -> String {
+    match codec {
+        "truehd" => "Dolby TrueHD".to_string(),
+        "eac3" => "Dolby Digital+".to_string(),
+        "ac3" => "Dolby Digital".to_string(),
+        "dts" => "DTS".to_string(),
+        other => other.to_uppercase(),
+    }
+}
+
+fn with_speakers(name: String, channels: Option<u32>) -> String {
+    let channels = match channels {
+        Some(8) => " 7.1",
+        Some(6) => " 5.1",
+        Some(2) => " stereo",
+        Some(1) => " mono",
+        _ => "",
+    };
+    if name.is_empty() {
+        return name;
+    }
+    format!("{name}{channels}")
 }
 
 #[cfg(test)]
@@ -165,7 +191,9 @@ mod tests {
             codec: codec.into(),
             language: None,
             display_title: String::new(),
+            title: None,
             channels: None,
+            bitrate: None,
             width: None,
             height: None,
             bit_depth: None,
@@ -192,9 +220,14 @@ mod tests {
         a.is_default = true;
         let mut other = s(StreamKind::Audio, "ac3");
         other.channels = Some(6);
+        let streams = [v, other, a];
         assert_eq!(
-            format_badges(&[v, other, a]),
+            format_badges(&streams),
             vec!["4K", "Dolby Vision", "HEVC", "Dolby Atmos 7.1"]
+        );
+        assert_eq!(
+            highlights(&streams),
+            vec!["4K", "Dolby Vision", "Dolby Atmos"]
         );
     }
 
@@ -216,10 +249,12 @@ mod tests {
         v.height = Some(804);
         let mut a = s(StreamKind::Audio, "ac3");
         a.channels = Some(6);
+        let streams = [v, a];
         assert_eq!(
-            format_badges(&[v, a]),
+            format_badges(&streams),
             vec!["1080p", "H.264", "Dolby Digital 5.1"]
         );
+        assert!(highlights(&streams).is_empty());
         assert!(format_badges(&[]).is_empty());
     }
 

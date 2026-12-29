@@ -13,9 +13,11 @@
 
 use dioxus::prelude::*;
 use lumara_core::model::{ItemKind, MediaItem};
+use lumara_core::server::MediaServer;
 
 use crate::app::Route;
 use crate::music::MusicPlayer;
+use crate::state::AppState;
 
 /// Titles to play in order, and which one is playing.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,8 +66,8 @@ impl PlayQueue {
     }
 
     /// Plays one title: a song goes to the music player (and keeps playing
-    /// while you browse), anything else opens the full-screen player at
-    /// `start` seconds.
+    /// while you browse), anything else opens the full-screen player at the
+    /// saved place `start` (seconds; 0 = the beginning).
     pub fn play_item(self, item: MediaItem, start: u64) {
         if item.kind == ItemKind::Track {
             if let Some(music) = try_consume_context::<MusicPlayer>() {
@@ -73,7 +75,28 @@ impl PlayQueue {
             }
             return;
         }
+        let start = crate::viewing::resume_from(&consume_context::<AppState>(), start);
         navigator().push(Route::Player { id: item.id, start });
+    }
+
+    /// Plays a film or episode from its saved place, or a show's next episode.
+    /// Returns `false` when there's nothing to play (everything watched, or
+    /// the server didn't answer), so the caller can open the page instead.
+    pub async fn play_title(self, server: &dyn MediaServer, item: MediaItem) -> bool {
+        let item = if item.kind == ItemKind::Series {
+            match server.next_in_show(&item.id).await {
+                Ok(Some(next)) => next,
+                _ => return false,
+            }
+        } else {
+            item
+        };
+        if !item.kind.is_playable() {
+            return false;
+        }
+        let at = item.user.resume_seconds.filter(|_| !item.user.played);
+        self.play_item(item, at.unwrap_or(0));
+        true
     }
 
     fn start(mut self, items: Vec<MediaItem>, index: usize) {

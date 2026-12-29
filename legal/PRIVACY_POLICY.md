@@ -1,6 +1,6 @@
 # Lumara Privacy Policy
 
-**Effective date:** December 25, 2026
+**Effective date:** December 29, 2026
 
 Lumara is a free, open-source project made and maintained by one independent developer (the
 "Lumara project", "we"). There's no company behind it, no Lumara account and no Lumara server.
@@ -142,7 +142,7 @@ sent, and this policy will be updated before that version is released.
 
 | What | Why | How it's protected |
 |---|---|---|
-| Server addresses and your device name | To reconnect | App-private storage |
+| Server addresses and your device name | To reconnect; an address stays after you sign out, until you remove the server | App-private storage |
 | Sign-in tokens | To keep you signed in without your password | Encrypted (see below) |
 | Settings and profiles, including the kid-profile PIN | To remember your choices | App-private storage; the PIN only as a salted hash, never sent anywhere |
 | Notifications and the last state of your requests | To show only what changed | App-private storage, per account, kept two weeks |

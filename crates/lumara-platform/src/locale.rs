@@ -7,6 +7,38 @@
 //! Off the web this returns `None` and callers fall back to their English
 //! form; native shells add their own in Phases 9 to 11.
 
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// The person's own clock style; see [`set_hour12`].
+    static HOUR12: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes every clock 12-hour (`Some(true)`) or 24-hour (`Some(false)`)
+/// whatever the device's region says; `None` follows the device.
+pub fn set_hour12(choice: Option<bool>) {
+    #[cfg(target_arch = "wasm32")]
+    HOUR12.with(|h| h.set(choice));
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = choice;
+}
+
+/// Asks for the 12- or 24-hour clock. "h23" comes first because plain
+/// `hour12: false` writes midnight as "24:10" in US English; engines before
+/// Chromium 73 don't know it and only take the plain form.
+#[cfg(target_arch = "wasm32")]
+fn force_clock(opts: &js_sys::Object, hour12: bool) -> Option<()> {
+    use wasm_bindgen::JsValue;
+    let set = |k: &str, v: JsValue| js_sys::Reflect::set(opts, &JsValue::from_str(k), &v).ok();
+    let cycle = if hour12 { "h12" } else { "h23" };
+    set("hourCycle", JsValue::from_str(cycle))?;
+    let dtf = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), opts);
+    let got = js_sys::Reflect::get(&dtf.resolved_options(), &JsValue::from_str("hour12"));
+    if got.ok().and_then(|v| v.as_bool()) != Some(hour12) {
+        set("hour12", JsValue::from_bool(hour12))?;
+    }
+    Some(())
+}
+
 /// Formats `epoch_ms` (local time zone) with `Intl.DateTimeFormat` options
 /// given as `(name, value)` pairs, e.g. `[("day", "numeric"), ("month",
 /// "short")]`. Formatters are kept per option set: building one is far
@@ -20,11 +52,17 @@ pub fn format_date(epoch_ms: f64, options: &[(&str, &str)]) -> Option<String> {
         thread_local! {
             static CACHE: RefCell<HashMap<String, js_sys::Function>> = RefCell::new(HashMap::new());
         }
-        let key: String = options.iter().map(|(k, v)| format!("{k}={v};")).collect();
+        let has_hour = options.iter().any(|(k, _)| *k == "hour");
+        let forced = HOUR12.with(|h| h.get()).filter(|_| has_hour);
+        let mut key: String = options.iter().map(|(k, v)| format!("{k}={v};")).collect();
+        key.push_str(&format!("{forced:?}"));
         let format = CACHE.with(|c| c.borrow().get(&key).cloned()).or_else(|| {
             let opts = js_sys::Object::new();
             for (k, v) in options {
                 js_sys::Reflect::set(&opts, &JsValue::from_str(k), &JsValue::from_str(v)).ok()?;
+            }
+            if let Some(hour12) = forced {
+                force_clock(&opts, hour12)?;
             }
             // No locale list: the device's own language and region.
             let mut dtf = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &opts);

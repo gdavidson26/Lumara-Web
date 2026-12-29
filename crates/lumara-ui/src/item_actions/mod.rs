@@ -26,6 +26,7 @@ use crate::companion::use_companion;
 use crate::components::{Button, Dialog, DialogAction};
 use crate::i18n::t;
 use crate::icons::Icon;
+use crate::requests::report::{ReportDialog, ReportTarget};
 use crate::session::use_connection;
 
 /// Focus scope of the menu (see [`crate::components::Dialog`]).
@@ -148,6 +149,8 @@ enum View {
     Edit,
     Refresh,
     Delete,
+    /// Telling the people who run the server that something is wrong with it.
+    Report,
 }
 
 #[component]
@@ -175,6 +178,7 @@ fn ItemMenu(target: Target) -> Element {
         View::Edit => t("actions.edit_title").to_string(),
         View::Refresh => t("actions.refresh_title").to_string(),
         View::Delete => t("actions.delete_title").to_string(),
+        View::Report => String::new(),
     };
     // Focus the first action when the menu opens.
     let initial = Some(
@@ -193,6 +197,14 @@ fn ItemMenu(target: Target) -> Element {
         focus_soon(back_to.clone());
     });
     let wide = matches!(view(), View::Identify | View::Edit);
+    if view() == View::Report {
+        // A dialog of its own, in place of the menu.
+        let target = ReportTarget::Item {
+            id: item.id.clone(),
+            name: item.title.clone(),
+        };
+        return rsx! { ReportDialog { target, onclose: move |_| actions.close() } };
+    }
     rsx! {
         // Back/Esc in a sub-view returns to the main menu, like a TV app's
         // Back key; on the main menu it closes.
@@ -206,6 +218,7 @@ fn ItemMenu(target: Target) -> Element {
                 View::Edit => rsx! { edit::EditDetails { item: item.clone(), onback: back } },
                 View::Refresh => rsx! { RefreshMenu { item: item.clone() } },
                 View::Delete => rsx! { DeleteConfirm { item: item.clone(), onback: back } },
+                View::Report => rsx! {},
             }
         }
     }
@@ -216,7 +229,7 @@ fn ItemMenu(target: Target) -> Element {
 /// The timer runs with `spawn_forever`: the button that asked for it is
 /// usually part of the view being replaced, and a plain `spawn` would be
 /// cancelled along with that button before the timer fires.
-pub(super) fn focus_soon(id: impl Into<String>) {
+pub fn focus_soon(id: impl Into<String>) {
     let id = id.into();
     let f = consume_context::<crate::focus::FocusManager>();
     dioxus::core::spawn_forever(async move {
@@ -317,6 +330,12 @@ fn MainMenu(item: MediaItem, origin: Origin, view: Signal<View>) -> Element {
     let removed = resume_removable && companion.is_removed_from_resume(&item.id);
     let guardable = plugin && kind == ItemKind::Series;
     let guarding = guardable && companion.is_guarded(&item.id);
+    // Problem reports go to Seerr, through the plugin.
+    let reportable = watchable && {
+        let requests = crate::requests::use_requests();
+        let f = requests.features.read();
+        f.create_issues && f.can_discover()
+    };
 
     let (played, favorite) = (item.user.played, item.user.favorite);
     let id = item.id.clone();
@@ -461,7 +480,11 @@ fn MainMenu(item: MediaItem, origin: Origin, view: Signal<View>) -> Element {
                     checked: guarding,
                     onactivate: move |_| { companion.toggle_spoiler(&guard_id, &guard_name); actions.close(); } }
             }
-            if identifiable || admin || item.can_delete { div { class: "lm-dialog-divider" } }
+            if reportable || identifiable || admin || item.can_delete { div { class: "lm-dialog-divider" } }
+            if reportable {
+                DialogAction { id: "itemmenu-report", group: g.clone(), icon: Icon::Flag, label: t("requests.issue.report").to_string(),
+                    onactivate: move |_| { let mut v = view; v.set(View::Report); } }
+            }
             if identifiable {
                 DialogAction { id: "itemmenu-identify", group: g.clone(), icon: Icon::Search, label: t("actions.identify").to_string(),
                     onactivate: move |_| { let mut v = view; v.set(View::Identify); focus_soon("itemmenu-id-name"); } }
@@ -516,7 +539,6 @@ fn RefreshMenu(item: MediaItem) -> Element {
 #[component]
 fn DeleteConfirm(item: MediaItem, onback: Callback<()>) -> Element {
     let actions = use_item_actions();
-    let nav = navigator();
     let route = use_route::<Route>();
     let mut busy = use_signal(|| false);
     let text = t("actions.delete_text").replace("{title}", &item.title);
@@ -542,7 +564,7 @@ fn DeleteConfirm(item: MediaItem, onback: Callback<()>) -> Element {
                     actions.changed();
                     actions.flash(t("actions.done_deleted").to_string());
                     if on_page {
-                        nav.go_back();
+                        crate::app::go_back();
                     }
                 }
                 Err(e) => actions.flash(crate::fault::error_text(&e)),

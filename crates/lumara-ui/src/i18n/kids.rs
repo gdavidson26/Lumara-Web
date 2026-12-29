@@ -15,6 +15,14 @@ pub(super) const EN: &[(&str, &str)] = &[
         "This is a kid profile. Enter the PIN to open this screen or switch profiles.",
     ),
     (
+        "pin.gate_intro_shared",
+        "There's a kid profile on this device. Enter the PIN to open this screen.",
+    ),
+    (
+        "pin.profile_intro",
+        "There's a kid profile on this device. Enter the PIN to continue as {name}.",
+    ),
+    (
         "pin.wrong_one",
         "That's not the PIN. 1 more try before a short wait.",
     ),
@@ -37,7 +45,7 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("pin.change_title", "Change the PIN"),
     (
         "pin.set_intro",
-        "Choose 4 to 8 digits. The PIN is kept on this device only.",
+        "Choose 4 to 8 digits. The PIN stays on this device.",
     ),
     ("pin.confirm_intro", "Enter the same PIN again."),
     ("pin.mismatch", "Those didn't match. Start again."),

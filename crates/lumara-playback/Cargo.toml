@@ -11,5 +11,9 @@ publish.workspace = true
 [dependencies]
 lumara-core = { workspace = true }
 
+[dev-dependencies]
+# Compares generated profiles with the checked files in tests/golden.
+serde_json = { workspace = true }
+
 [lints]
 workspace = true

@@ -26,14 +26,18 @@ pub mod companion;
 pub mod error;
 pub mod health;
 pub mod http;
+pub mod launch;
 pub mod livetv;
 pub mod manage;
 pub mod model;
 pub mod notify;
+pub mod patch_notes;
 pub mod playback;
 pub mod requests;
 pub mod server;
 pub mod settings;
+pub mod subtitles;
+pub mod track_name;
 pub mod updates;
 pub use error::{CoreError, CoreResult};
 
@@ -41,13 +45,17 @@ pub use error::{CoreError, CoreResult};
 ///
 /// Changing this after the first public release would orphan existing installs
 /// (users would get a second app and lose their settings), so treat it as frozen.
-pub const APP_ID: &str = "app.lumara.client";
+///
+/// App listings expect an ID under a domain the developer owns, or this
+/// `io.github.<user name>` form for projects on GitHub. Lumara has no domain:
+/// <https://www.webosbrew.org/develop/guides/publishing/rules/>
+pub const APP_ID: &str = "io.github.gdavidson26.lumara";
 
 /// Application ID for maintainer-only development builds.
 ///
 /// A distinct ID lets a dev build (with the `devtools` panel) be installed on
 /// the same TV *next to* the public release instead of replacing it.
-pub const DEV_APP_ID: &str = "app.lumara.client.dev";
+pub const DEV_APP_ID: &str = "io.github.gdavidson26.lumara.dev";
 
 /// Human-facing product name.
 pub const APP_NAME: &str = "Lumara";

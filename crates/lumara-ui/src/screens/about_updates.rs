@@ -10,15 +10,17 @@
 //! plugin (`GET /Lumara/Updates`), which reads the server's plugin catalogue;
 //! nothing new leaves the browser. Everyone sees the versions; only admins
 //! can update the plugin or turn on Jellyfin's automatic plugin updates.
-//! Builds from an app store never check (the store updates them), and
-//! sideloaded apps say there's no release channel until their public
-//! repository exists (`lumara_core::updates::channel`).
+//! Builds from an app store never check (the store updates them). The LG app
+//! people install themselves asks its own public repository on GitHub
+//! (`crate::release_check`) and says how to update; until that repository
+//! exists it says there's nothing to check (`lumara_core::updates::channel`).
 
 use dioxus::prelude::*;
 use lumara_core::http::Method;
-use lumara_core::updates::{Channel, Distribution, PluginUpdate, channel};
+use lumara_core::updates::{Channel, Distribution, PluginUpdate, Release, channel, is_newer};
 use lumara_core::{CoreError, Platform};
 
+use crate::app::Route;
 use crate::components::Button;
 use crate::controls::SwitchRow;
 use crate::i18n::t;
@@ -33,6 +35,8 @@ const PLUGIN_GUID: &str = "f71150e9-169e-45da-87d0-68dee97fd2e3";
 #[derive(Clone, PartialEq)]
 enum Found {
     Status(PluginUpdate),
+    /// The newest release of an app people install themselves.
+    Release(Release),
     /// The server has no Companion plugin.
     NoPlugin,
     /// The installed plugin predates update checks.
@@ -41,19 +45,31 @@ enum Found {
 }
 
 /// How this copy of Lumara was installed. Lumara Web (`Desktop`) is always
-/// served by the plugin; the TV and Android builds set their own when their
-/// platform phases add packaging, and until then count as store builds,
-/// which never check.
+/// served by the plugin. The LG app comes from Homebrew Channel or by hand; a
+/// package made for LG's store will have to say so when there is one. The other
+/// builds set their own when their platform phases add packaging, and until
+/// then count as store builds, which never check.
 fn distribution(platform: Platform) -> Distribution {
     match platform {
         Platform::Desktop => Distribution::Hosted,
+        Platform::WebOs => Distribution::Sideloaded,
         _ => Distribution::Store,
     }
+}
+
+/// Where this copy of Lumara learns about a newer version.
+pub(crate) fn update_channel(platform: Platform) -> Channel {
+    channel(platform, distribution(platform))
 }
 
 /// "1.0.3.12" -> "1.0.3".
 fn short(v: &str) -> String {
     plugin_version(v).0
+}
+
+/// Whether `release` is newer than this copy.
+pub(crate) fn newer(release: &Release) -> bool {
+    is_newer(&crate::whats_new::installed().version, &release.version)
 }
 
 /// The Updates block of Settings > About.
@@ -65,24 +81,36 @@ pub fn Updates() -> Element {
     let mut checking = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut message = use_signal(|| None::<String>);
-    let ch = channel(app.platform(), distribution(app.platform()));
+    let ch = update_channel(app.platform());
+    let nav = navigator();
+    let notices = crate::notices::use_notices();
     let check = Callback::new(move |_: ()| {
         checking.set(true);
         spawn(async move {
-            let result = match conn.server() {
-                None => Found::Failed,
-                Some(server) => match server.companion_call(Method::Get, "Updates", None).await {
-                    Ok(body) => PluginUpdate::parse(&body).map_or(Found::Failed, Found::Status),
-                    // A missing route reads as "no plugin"; /Lumara/Info tells
-                    // an older plugin (no update endpoint yet) from none at all.
-                    Err(CoreError::NoCompanion) => match server.companion_info().await {
-                        Ok(Some(_)) => Found::OldPlugin,
-                        Ok(None) => Found::NoPlugin,
+            let result = match (ch, conn.server()) {
+                (Channel::GitHub(repo), _) => crate::release_check::newest(repo)
+                    .await
+                    .map_or(Found::Failed, Found::Release),
+                (_, None) => Found::Failed,
+                (_, Some(server)) => {
+                    match server.companion_call(Method::Get, "Updates", None).await {
+                        Ok(body) => PluginUpdate::parse(&body).map_or(Found::Failed, Found::Status),
+                        // A missing route reads as "no plugin"; /Lumara/Info tells
+                        // an older plugin (no update endpoint yet) from none at all.
+                        Err(CoreError::NoCompanion) => match server.companion_info().await {
+                            Ok(Some(_)) => Found::OldPlugin,
+                            Ok(None) => Found::NoPlugin,
+                            Err(_) => Found::Failed,
+                        },
                         Err(_) => Found::Failed,
-                    },
-                    Err(_) => Found::Failed,
-                },
+                    }
+                }
             };
+            match &result {
+                Found::Status(s) => notices.update_found(s),
+                Found::Release(r) => notices.release_found(r),
+                _ => {}
+            }
             found.set(Some(result));
             checking.set(false);
         });
@@ -90,7 +118,7 @@ pub fn Updates() -> Element {
     // "Check automatically": once, when the panel opens.
     let auto = app.flag("about.check_updates", false);
     use_hook(move || {
-        if auto && ch == Channel::PluginCatalogue {
+        if auto && ch.can_check() {
             check.call(());
         }
     });
@@ -161,11 +189,16 @@ pub fn Updates() -> Element {
     let status_line = match (ch, found()) {
         (Channel::Store, _) => Some(t("updates.store").to_string()),
         (Channel::NotYet, _) => Some(t("updates.not_yet").to_string()),
-        (Channel::GitHub(_), _) => Some(t("updates.not_yet").to_string()),
-        (Channel::PluginCatalogue, None) => None,
+        (Channel::PluginCatalogue | Channel::GitHub(_), None) => None,
+        (Channel::GitHub(_), Some(Found::Release(r))) => Some(if newer(&r) {
+            t("updates.available").replace("{v}", &r.version)
+        } else {
+            t("updates.current").replace("{v}", &crate::whats_new::installed().version)
+        }),
+        (Channel::GitHub(_), _) => Some(t("updates.github_failed").to_string()),
         (_, Some(Found::NoPlugin)) => Some(t("updates.no_plugin").to_string()),
         (_, Some(Found::OldPlugin)) => Some(t("updates.old_plugin").to_string()),
-        (_, Some(Found::Failed)) => Some(t("updates.failed").to_string()),
+        (_, Some(Found::Failed | Found::Release(_))) => Some(t("updates.failed").to_string()),
         (_, Some(Found::Status(s))) => Some(match (&s.latest, s.update_available) {
             (Some(l), true) => t("updates.available").replace("{v}", &short(l)),
             (Some(_), false) => t("updates.current").replace("{v}", &short(&s.installed)),
@@ -175,6 +208,10 @@ pub fn Updates() -> Element {
     let status = match found() {
         Some(Found::Status(s)) => Some(s),
         _ => None,
+    };
+    let release = match found() {
+        Some(Found::Release(r)) => newer(&r),
+        _ => false,
     };
     let checked = status
         .as_ref()
@@ -190,11 +227,22 @@ pub fn Updates() -> Element {
             if let Some(w) = checked {
                 p { class: "lm-setting-help", "{w}" }
             }
-            if ch == Channel::PluginCatalogue {
+            div { class: "lm-form-actions",
+                Button { id: "about-whats-new", label: t("notes.title").to_string(),
+                    onactivate: move |_| { nav.push(crate::screens::patch_notes::newest_notes()); } }
+            }
+            if release {
+                p { class: "lm-setting-help", "{t(\"updates.how_lg\")}" }
+            }
+            if ch.can_check() {
                 div { class: "lm-form-actions",
                     Button { id: "about-check-updates", disabled: checking(),
                         label: t(if checking() { "updates.checking" } else { "updates.check" }).to_string(),
                         onactivate: move |_| check.call(()) }
+                    if release || status.as_ref().is_some_and(|s| s.update_available) {
+                        Button { id: "about-update-notes", label: t("notes.see_update").to_string(),
+                            onactivate: move |_| { nav.push(Route::UpdateNotes {}); } }
+                    }
                     if admin && status.as_ref().is_some_and(|s| s.update_available) {
                         Button { id: "about-update-now", primary: true, disabled: busy(),
                             label: t("updates.update_now").to_string(), onactivate: move |_| update_now.call(()) }
@@ -221,13 +269,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn web_asks_the_plugin_and_tvs_wait_for_their_store() {
+    fn web_asks_the_plugin_and_an_lg_waits_for_its_first_release() {
         assert_eq!(
             channel(Platform::Desktop, distribution(Platform::Desktop)),
             Channel::PluginCatalogue
         );
         assert_eq!(
             channel(Platform::WebOs, distribution(Platform::WebOs)),
+            Channel::NotYet
+        );
+        assert_eq!(
+            channel(Platform::Tizen, distribution(Platform::Tizen)),
             Channel::Store
         );
         assert_eq!(short("1.0.3.12"), "1.0.3");

@@ -29,16 +29,19 @@ pub enum VideoCodec {
     Vp9,
     /// VP8.
     Vp8,
+    /// MPEG-2: DVDs and older TV recordings. No browser plays it; TVs do.
+    Mpeg2,
 }
 
 impl VideoCodec {
     /// Every codec, in preference order for transcoding targets (best first).
-    pub const ALL: [VideoCodec; 5] = [
+    pub const ALL: [VideoCodec; 6] = [
         VideoCodec::Hevc,
         VideoCodec::Av1,
         VideoCodec::H264,
         VideoCodec::Vp9,
         VideoCodec::Vp8,
+        VideoCodec::Mpeg2,
     ];
 
     /// The name the server uses.
@@ -49,6 +52,7 @@ impl VideoCodec {
             VideoCodec::Av1 => "av1",
             VideoCodec::Vp9 => "vp9",
             VideoCodec::Vp8 => "vp8",
+            VideoCodec::Mpeg2 => "mpeg2video",
         }
     }
 }
@@ -76,6 +80,8 @@ pub enum AudioCodec {
     Dts,
     /// Dolby TrueHD.
     TrueHd,
+    /// MPEG-1 Layer II, the sound of many TV recordings.
+    Mp2,
 }
 
 impl AudioCodec {
@@ -95,7 +101,7 @@ impl AudioCodec {
     }
 
     /// Every codec, in preference order for transcoding targets (best first).
-    pub const ALL: [AudioCodec; 10] = [
+    pub const ALL: [AudioCodec; 11] = [
         AudioCodec::Aac,
         AudioCodec::Eac3,
         AudioCodec::Ac3,
@@ -106,6 +112,7 @@ impl AudioCodec {
         AudioCodec::Vorbis,
         AudioCodec::Dts,
         AudioCodec::TrueHd,
+        AudioCodec::Mp2,
     ];
 
     /// The name the server uses.
@@ -121,6 +128,7 @@ impl AudioCodec {
             AudioCodec::Eac3 => "eac3",
             AudioCodec::Dts => "dts",
             AudioCodec::TrueHd => "truehd",
+            AudioCodec::Mp2 => "mp2",
         }
     }
 }
@@ -194,8 +202,10 @@ struct CodecQuestions {
     ten_bit: Option<&'static str>,
 }
 
-fn video_questions(c: VideoCodec) -> CodecQuestions {
-    match c {
+/// `None`: browsers don't know the codec, so asking is pointless and only a
+/// platform's own table can add it (see [`crate::webos`]).
+fn video_questions(c: VideoCodec) -> Option<CodecQuestions> {
+    Some(match c {
         // High profile, level 5.1: 4K30 H.264.
         VideoCodec::H264 => CodecQuestions {
             eight_bit: "video/mp4; codecs=\"avc1.640033\"",
@@ -220,11 +230,14 @@ fn video_questions(c: VideoCodec) -> CodecQuestions {
             eight_bit: "video/webm; codecs=\"vp8\"",
             ten_bit: None,
         },
-    }
+        VideoCodec::Mpeg2 => return None,
+    })
 }
 
-fn audio_question(c: AudioCodec) -> &'static str {
-    match c {
+/// `None` as for [`video_questions`]. MP2 has no name of its own: browsers
+/// say yes to `mp4a.6B` and mean MP3.
+fn audio_question(c: AudioCodec) -> Option<&'static str> {
+    Some(match c {
         AudioCodec::Aac => "audio/mp4; codecs=\"mp4a.40.2\"",
         AudioCodec::Mp3 => "audio/mpeg",
         AudioCodec::Opus => "audio/mp4; codecs=\"opus\"",
@@ -235,11 +248,17 @@ fn audio_question(c: AudioCodec) -> &'static str {
         AudioCodec::Eac3 => "audio/mp4; codecs=\"ec-3\"",
         AudioCodec::Dts => "audio/mp4; codecs=\"dtsc\"",
         AudioCodec::TrueHd => "audio/mp4; codecs=\"mlpa\"",
-    }
+        AudioCodec::Mp2 => return None,
+    })
 }
 
 /// Native HLS (Safari, iOS, some TVs) answers this with "maybe"/"probably".
 const NATIVE_HLS: &str = "application/vnd.apple.mpegurl";
+
+/// Dolby Vision profile 5 at level 6 (4K at 24 frames), which has no other
+/// picture to fall back on: a yes means the screen really shows Dolby Vision.
+/// Jellyfin's web app asks the same question (`browserDeviceProfile.js`).
+const DOLBY_VISION: &str = "video/mp4; codecs=\"dvh1.05.06\"";
 
 /// Every question the platform probe must answer.
 pub fn probe_queries() -> Vec<ProbeQuery> {
@@ -250,8 +269,7 @@ pub fn probe_queries() -> Vec<ProbeQuery> {
             mime: mime.to_string(),
         })
     };
-    for c in VideoCodec::ALL {
-        let v = video_questions(c);
+    for v in VideoCodec::ALL.into_iter().filter_map(video_questions) {
         for api in [ProbeApi::CanPlayType, ProbeApi::MediaSource] {
             add(api, v.eight_bit);
             if let Some(t) = v.ten_bit {
@@ -259,14 +277,15 @@ pub fn probe_queries() -> Vec<ProbeQuery> {
             }
         }
     }
-    for c in AudioCodec::ALL {
-        add(ProbeApi::CanPlayType, audio_question(c));
-        add(ProbeApi::MediaSource, audio_question(c));
+    for a in AudioCodec::ALL.into_iter().filter_map(audio_question) {
+        add(ProbeApi::CanPlayType, a);
+        add(ProbeApi::MediaSource, a);
     }
     for c in Container::ALL {
         add(ProbeApi::CanPlayType, c.mime());
     }
     add(ProbeApi::CanPlayType, NATIVE_HLS);
+    add(ProbeApi::CanPlayType, DOLBY_VISION);
     q.sort();
     q.dedup();
     q
@@ -281,12 +300,16 @@ pub struct ProbeReport {
     pub mse: BTreeMap<String, bool>,
     /// MSE exists at all (`window.MediaSource` or `ManagedMediaSource`).
     pub has_mse: bool,
-    /// Screen size in physical pixels (CSS size × devicePixelRatio).
+    /// Screen size in physical pixels: CSS size × devicePixelRatio, or the
+    /// panel's own size where the platform tells it (LG TVs).
     pub screen_width: u32,
     /// Screen height in physical pixels.
     pub screen_height: u32,
     /// `(dynamic-range: high)` matched: the display can show HDR.
     pub hdr_display: bool,
+    /// Set on LG TVs: their published format support corrects the browser's
+    /// answers (see [`crate::webos`]).
+    pub webos: Option<crate::webos::WebOsTv>,
 }
 
 impl ProbeReport {
@@ -315,6 +338,9 @@ pub struct DeviceCapabilities {
     pub direct_video: Vec<VideoSupport>,
     /// Audio codecs the `<video>` element plays from a file.
     pub direct_audio: Vec<AudioCodec>,
+    /// Those of `direct_audio` that only play as music. A film whose first or
+    /// default track has such sound may not start, whichever track is wanted.
+    pub music_only: Vec<AudioCodec>,
     /// Containers the `<video>` element opens.
     pub containers: Vec<Container>,
     /// Video codecs hls.js (MSE) can play in fMP4 segments.
@@ -325,6 +351,20 @@ pub struct DeviceCapabilities {
     /// player prefers hls.js otherwise); then `hls_video`/`hls_audio` come
     /// from canPlayType instead of MSE.
     pub native_hls: bool,
+    /// Converted streams go to the device's own HLS player first, with hls.js
+    /// as the fallback. For TVs whose video hardware shows a better picture
+    /// that way (see `crate::webos`).
+    pub device_hls: bool,
+    /// Converted streams should come in TS segments rather than fMP4, for
+    /// players that lose sync in fMP4 (see `crate::webos`).
+    pub prefers_ts: bool,
+    /// The device's own HLS player can be told where to open a stream, so it
+    /// needn't load the beginning and jump (see `crate::webos`).
+    pub opens_at_place: bool,
+    /// The page can choose which sound track of an original file is heard
+    /// (see [`crate::tracks`]). Otherwise the device plays the one it likes,
+    /// and any other comes from the server as a stream.
+    pub switches_audio: bool,
     /// Largest picture worth sending (physical screen size, rounded up to a
     /// standard resolution so a 1440p window still gets 4K files as-is).
     pub max_width: u32,
@@ -332,16 +372,42 @@ pub struct DeviceCapabilities {
     pub max_height: u32,
     /// HDR ranges that can be shown without the server tone-mapping.
     pub hdr: Vec<VideoRange>,
+    /// Containers whose Dolby Vision the device shows as such. Empty: none,
+    /// and files with nothing but Dolby Vision are converted.
+    pub dolby_vision: Vec<Container>,
+    /// Plays the HDR10 picture inside files whose Dolby Vision it can't use:
+    /// two-layer Blu-ray copies (profile 7) and files with wrong Dolby Vision
+    /// data. Without this the server converts the whole film.
+    pub ignores_dolby_layer: bool,
+    /// Most channels converted sound may have, whatever the viewer chose.
+    pub converted_channels: Option<u32>,
+    /// Most channels a film's sound may have to play as it is, for codecs
+    /// where the device differs from the automatic limit
+    /// ([`crate::profile::AUTO_CHANNELS`]).
+    pub channel_limits: Vec<(AudioCodec, u32)>,
 }
 
 impl DeviceCapabilities {
+    /// Whether a film's sound in this codec plays from the original file.
+    pub fn film_audio(&self, codec: AudioCodec) -> bool {
+        self.direct_audio.contains(&codec) && !self.music_only.contains(&codec)
+    }
+
+    /// The device's own channel limit for a codec, if it has one.
+    pub fn channel_limit(&self, codec: AudioCodec) -> Option<u32> {
+        self.channel_limits
+            .iter()
+            .find(|(c, _)| *c == codec)
+            .map(|(_, most)| *most)
+    }
+
     /// Interprets a probe.
     pub fn from_probe(report: &ProbeReport) -> Self {
         let video_for = |api: ProbeApi| -> Vec<VideoSupport> {
             VideoCodec::ALL
                 .iter()
                 .filter_map(|&c| {
-                    let q = video_questions(c);
+                    let q = video_questions(c)?;
                     if !report.yes(api, q.eight_bit) {
                         return None;
                     }
@@ -357,7 +423,7 @@ impl DeviceCapabilities {
             AudioCodec::ALL
                 .iter()
                 .copied()
-                .filter(|&c| report.yes(api, audio_question(c)))
+                .filter(|&c| audio_question(c).is_some_and(|q| report.yes(api, q)))
                 .collect()
         };
 
@@ -385,9 +451,10 @@ impl DeviceCapabilities {
             Vec::new()
         };
 
-        DeviceCapabilities {
+        let mut caps = DeviceCapabilities {
             direct_video,
             direct_audio,
+            music_only: Vec::new(),
             containers: Container::ALL
                 .iter()
                 .copied()
@@ -396,10 +463,23 @@ impl DeviceCapabilities {
             hls_video,
             hls_audio,
             native_hls,
+            device_hls: false,
+            prefers_ts: false,
+            opens_at_place: false,
+            switches_audio: false,
             max_width,
             max_height,
             hdr,
+            dolby_vision: Vec::new(),
+            ignores_dolby_layer: false,
+            converted_channels: None,
+            channel_limits: Vec::new(),
+        };
+        if let Some(tv) = report.webos {
+            let dolby_vision = report.yes(ProbeApi::CanPlayType, DOLBY_VISION);
+            crate::webos::correct(&mut caps, tv, dolby_vision);
         }
+        caps
     }
 
     /// The device can play HLS at all (needed for any conversion).

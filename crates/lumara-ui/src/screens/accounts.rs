@@ -10,19 +10,27 @@ use crate::i18n::t;
 use crate::screens::connect::StandardAppButton;
 use crate::session::use_connection;
 
+/// Focus id of an account's row.
+fn account_focus_id(a: &crate::session::Account) -> String {
+    format!("account-{}-{}", a.server_id, a.user_id)
+}
+
 /// The accounts screen.
 #[component]
 pub fn Accounts() -> Element {
     let mut conn = use_connection();
     let nav = navigator();
     let mut error = use_signal(|| None::<String>);
-    use_initial_focus("accounts-add");
     let accounts = conn.accounts.read().clone();
     let active = conn.active.read().clone();
+    // On the person who's here: switching is what this screen is for.
+    let here = active.as_ref().or(accounts.first());
+    use_initial_focus(here.map_or("accounts-add".to_string(), account_focus_id));
     let hosted = use_hook(lumara_platform::hosted::hosted_server);
 
+    let accounts_empty = accounts.is_empty();
     rsx! {
-        div { class: "lm-form lm-glass",
+        div { class: "lm-form lm-glass lm-accounts",
             h1 { "{t(\"accounts.title\")}" }
             if accounts.is_empty() { p { class: "lm-form-intro", "{t(\"accounts.none\")}" } }
             for a in accounts {
@@ -30,7 +38,7 @@ pub fn Accounts() -> Element {
                     let is_active = active.as_ref() == Some(&a);
                     let acc = a.clone();
                     rsx! {
-                        Focusable { key: "{a.server_id}-{a.user_id}", id: format!("account-{}-{}", a.server_id, a.user_id),
+                        Focusable { key: "{a.server_id}-{a.user_id}", id: account_focus_id(&a),
                             group: "accounts".to_string(), class: "lm-setting", current: is_active,
                             label: format!("{} on {}", a.user_name, a.server_name),
                             onactivate: move |_| {
@@ -55,7 +63,7 @@ pub fn Accounts() -> Element {
             if let Some(e) = error() { p { class: "lm-form-error", role: "alert", "{e}" } }
             div { class: "lm-form-actions",
                 // Hosted: only this server is reachable, so "add" means another person on it.
-                Button { id: "accounts-add", label: t(if hosted.is_some() { "accounts.add_user" } else { "accounts.add" }).to_string(), primary: true,
+                Button { id: "accounts-add", label: t(if hosted.is_some() { "accounts.add_user" } else { "accounts.add" }).to_string(), primary: accounts_empty,
                     onactivate: move |_| { nav.push(Route::Connect {}); } }
                 // Another person on the server already in use, without typing
                 // its address again.
@@ -65,8 +73,8 @@ pub fn Accounts() -> Element {
                         onactivate: move |_| {
                             let url = current.server_url.clone();
                             spawn(async move {
-                                match conn.check_server(&url).await {
-                                    Ok(_) => { nav.push(Route::SignIn {}); }
+                                match conn.check_server(&url, true).await {
+                                    Ok(()) => { nav.push(crate::screens::entry::after_server(&conn)); }
                                     Err(e) => error.set(Some(crate::fault::error_text(&e))),
                                 }
                             });
@@ -92,7 +100,7 @@ pub fn Accounts() -> Element {
                 div { class: "lm-form-footer",
                     Button { id: "accounts-done", label: t("accounts.done").to_string(),
                         onactivate: move |_| {
-                            if nav.can_go_back() { nav.go_back(); } else { nav.replace(Route::Home {}); }
+                            if nav.can_go_back() { crate::app::go_back(); } else { nav.replace(Route::Home {}); }
                         } }
                 }
             }

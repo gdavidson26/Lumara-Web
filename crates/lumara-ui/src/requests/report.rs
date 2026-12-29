@@ -111,7 +111,7 @@ pub fn ReportDialog(target: ReportTarget, onclose: EventHandler<()>) -> Element 
     };
     let chosen = kind();
     rsx! {
-        Dialog { scope: "report".to_string(), title: heading, onclose: move |_| onclose.call(()),
+        Dialog { scope: "report".to_string(), title: heading, initial: format!("report-{}", ISSUE_TYPES[0]), onclose: move |_| onclose.call(()),
             onback: if chosen.is_some() { Some(EventHandler::new(move |_| kind.set(None))) } else { None },
             div { class: "lm-dialog-body",
                 match chosen {
@@ -120,7 +120,7 @@ pub fn ReportDialog(target: ReportTarget, onclose: EventHandler<()>) -> Element 
                         for k in ISSUE_TYPES {
                             DialogAction { key: "{k}", id: format!("report-{k}"), group: "report-types".to_string(),
                                 icon: type_icon(k), label: type_label(k).to_string(),
-                                onactivate: move |_| kind.set(Some(k)) }
+                                onactivate: move |_| { kind.set(Some(k)); crate::item_actions::focus_soon("report-text"); } }
                         }
                     },
                     Some(k) => rsx! {

@@ -2,17 +2,18 @@
 //! run on it: play and pause, seeking, tracks, volume, the controls' hide timer
 //! and the pause screen. Split out of `mod.rs`, which keeps the screen itself.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus::prelude::*;
 use lumara_platform::player::Video;
-use lumara_playback::Rung;
+use lumara_playback::{AudioSwitch, DeviceCapabilities, Rung, audio_switch};
 
-use super::session::{self, Failure, Prepared, Tracks};
+use super::jump::{Run, SETTLE_MS};
+use super::lanes::Lanes;
+use super::session::{self, Extras, Failure, Prepared, Tracks};
 use crate::i18n::t;
-
-/// Controls hide after this long without input while playing.
-const HIDE_AFTER: Duration = Duration::from_secs(3);
+use crate::viewing::{Sleep, Viewing};
 
 /// How long the player sits paused and untouched before the pause screen
 /// replaces the controls.
@@ -23,9 +24,14 @@ const PAUSE_SCREEN_AFTER: Duration = Duration::from_secs(6);
 pub(crate) enum Menu {
     Audio,
     Subtitles,
+    /// A second set of subtitles next to the first.
+    Second,
+    /// Looking for subtitles the file doesn't have.
+    FindSubtitles,
     Chapters,
     Channels,
     Info,
+    Sleep,
 }
 
 /// One volume step (keyboard shortcut, arrow keys on the slider).
@@ -53,18 +59,31 @@ pub(crate) fn volume_label(v: f64) -> String {
 pub(crate) struct Ctl {
     pub video: Signal<Option<Video>>,
     pub prepared: Signal<Option<Result<Prepared, Failure>>>,
+    /// Skippable parts, seek previews and what's next. Arrive after the film
+    /// has started opening.
+    pub extras: Signal<Extras>,
     pub position: Signal<f64>,
     pub duration: Signal<f64>,
     pub buffered: Signal<f64>,
     pub paused: Signal<bool>,
     pub waiting: Signal<bool>,
+    /// How far the film being opened has come; covers the picture until it
+    /// really moves.
+    pub opening: Signal<super::opening::Opening>,
     pub visible: Signal<bool>,
+    /// When the controls last went away by themselves (`now_ms`).
+    pub hid_at: Signal<f64>,
+    /// Tells slips between the bar and the buttons from presses that are meant.
+    pub lanes: Signal<Lanes>,
     pub activity: Signal<u64>,
     pub menu: Signal<Option<Menu>>,
     pub tracks: Signal<Tracks>,
     /// Subtitle being shown right now (None = off). Kept apart from
     /// `prepared` so switching between drawn subtitles never reloads video.
     pub subtitle: Signal<Option<u32>>,
+    /// Audio track being played. Lives outside `prepared` because some TVs
+    /// switch inside the file, without a new stream.
+    pub audio: Signal<Option<u32>>,
     pub resume_at: Signal<f64>,
     pub preview: Signal<Option<f64>>,
     pub up_next_cancelled: Signal<bool>,
@@ -83,6 +102,8 @@ pub(crate) struct Ctl {
     /// The chosen subtitles are still on their way. The server may have to
     /// read a large file from start to end to get them out.
     pub subs_loading: Signal<bool>,
+    /// The same for the second language.
+    pub second_loading: Signal<bool>,
     /// A short message in the middle of the screen ("Muted", "1.5×").
     pub toast: Signal<Option<String>>,
     /// Volume, 0 to 1. Lumara is the only thing that changes the element's
@@ -93,6 +114,42 @@ pub(crate) struct Ctl {
     pub volume: Signal<f64>,
     /// Muted.
     pub muted: Signal<bool>,
+    /// Shows subtitles this much later (seconds; negative = earlier), for a
+    /// file whose subtitles don't match its sound. Starts at 0 for every title:
+    /// the next one is off by something else.
+    pub sub_delay: Signal<f64>,
+    /// The second set of subtitles, once picked by hand; `Some(None)` = off.
+    /// Until then [`Ctl::second_now`] goes by the settings.
+    pub second_pick: Signal<Option<Option<u32>>>,
+    /// The language to look for a second set in, from the settings.
+    pub second_language: CopyValue<Option<String>>,
+    /// The id of the subtitles being downloaded ([`super::find_subs`]).
+    pub fetching: Signal<Option<String>>,
+    /// Where presses that haven't jumped yet will land ([`super::jump`]).
+    pub pending: Signal<Option<f64>>,
+    /// The presses of the jump going on.
+    pub run: CopyValue<Run>,
+    /// Controls hide after this long without input while playing.
+    pub hide_after: Duration,
+    /// What this device plays, with the viewer's own corrections.
+    pub caps: CopyValue<Rc<DeviceCapabilities>>,
+    /// What outlasts this title: sleep timer and languages picked by hand.
+    pub viewing: Viewing,
+}
+
+/// One press on the subtitle timing buttons, in seconds, and the most either
+/// way.
+const SUB_DELAY_STEP: f64 = 0.25;
+const SUB_DELAY_MOST: f64 = 60.0;
+
+/// The subtitle timing after one press.
+pub(super) fn step_sub_delay(now: f64, later: bool) -> f64 {
+    let step = if later {
+        SUB_DELAY_STEP
+    } else {
+        -SUB_DELAY_STEP
+    };
+    (now + step).clamp(-SUB_DELAY_MOST, SUB_DELAY_MOST)
 }
 
 impl Ctl {
@@ -161,6 +218,17 @@ impl Ctl {
         });
     }
 
+    /// Sets the sleep timer and says what it will do.
+    pub fn set_sleep(self, to: Sleep) {
+        let mut sleep = self.viewing.sleep;
+        sleep.set(to);
+        self.flash(match to {
+            Sleep::Off => t("player.sleep.cleared").to_string(),
+            Sleep::At { minutes, .. } => t("player.sleep.set").replace("{n}", &minutes.to_string()),
+            Sleep::EndOfTitle => t("player.sleep.set_end").to_string(),
+        });
+    }
+
     /// Shows the controls and restarts the hide timer.
     pub fn poke(mut self) {
         self.visible.set(true);
@@ -170,9 +238,10 @@ impl Ctl {
         let mine = *self.activity.peek() + 1;
         self.activity.set(mine);
         spawn(async move {
-            crate::time::sleep(HIDE_AFTER).await;
+            crate::time::sleep(self.hide_after).await;
             if *self.activity.peek() == mine && !*self.paused.peek() && self.menu.peek().is_none() {
                 self.visible.set(false);
+                self.hid_at.set(crate::time::now_ms());
             }
         });
         // Paused and left alone: the pause screen takes over from the controls.
@@ -211,23 +280,95 @@ impl Ctl {
         };
         let end = v.duration().unwrap_or(f64::MAX);
         let target = seconds.clamp(0.0, (end - 0.5).max(0.0));
+        self.pending.set(None);
         v.seek(target);
         self.position.set(target);
     }
 
-    pub fn seek_by(self, delta: f64) {
-        let now = self
-            .video
-            .peek()
-            .as_ref()
-            .map(|v| v.position())
-            .unwrap_or(0.0);
-        self.seek_to(now + delta);
+    /// One press of a jump button or arrow: goes there at once, or together
+    /// with the presses around it (see [`super::jump`]).
+    pub fn jump(mut self, delta: f64) {
+        let live = matches!(self.prepared.peek().as_ref(), Some(Ok(p)) if super::live::is_live(p));
+        let Some(v) = self.video.peek().clone().filter(|_| !live) else {
+            return;
+        };
+        let (together, steps) = self.run.write().press(crate::time::now_ms());
+        let waiting = *self.pending.peek();
+        let from = waiting.unwrap_or_else(|| v.position());
+        let end = v.duration().unwrap_or(f64::MAX);
+        let target = (from + delta * steps).clamp(0.0, (end - 0.5).max(0.0));
+        self.show_preview(target);
+        if !together {
+            self.seek_to(target);
+            return;
+        }
+        self.pending.set(Some(target));
+        self.position.set(target);
+        let mine = self.run.peek().presses;
+        spawn(async move {
+            crate::time::sleep(Duration::from_millis(SETTLE_MS)).await;
+            let waiting = *self.pending.peek();
+            if self.run.peek().presses == mine
+                && let Some(to) = waiting
+            {
+                self.seek_to(to);
+            }
+        });
     }
 
-    /// Picks an audio track: needs a new stream from the server, resumed at
-    /// the current position.
+    /// Whether the arrow press being handled was meant rather than a slip (see
+    /// [`super::lanes`]). `along`: Left or Right.
+    pub fn meant(mut self, along: bool) -> bool {
+        let at = crate::time::pressed_at();
+        self.lanes.write().press(along, at)
+    }
+
+    /// Shows the preview picture over the bar at `t` for a moment.
+    pub fn show_preview(mut self, t: f64) {
+        self.preview.set(Some(t));
+        spawn(async move {
+            crate::time::sleep(Duration::from_millis(1200)).await;
+            if *self.preview.peek() == Some(t) {
+                self.preview.set(None);
+            }
+        });
+    }
+
+    /// The second set of subtitles to show: what was picked by hand, else the
+    /// first text track in the language from the settings. None while the
+    /// first set is off, or when both would be the same track.
+    pub fn second_now(&self) -> Option<u32> {
+        let first = (self.subtitle)()?;
+        let prepared = self.prepared.read();
+        let Some(Ok(p)) = prepared.as_ref() else {
+            return None;
+        };
+        match (self.second_pick)() {
+            Some(picked) => picked.filter(|i| *i != first),
+            None => {
+                let language = self.second_language.read();
+                let language = language.as_deref()?;
+                lumara_playback::choice::second_subtitle(&p.source, language, Some(first))
+            }
+        }
+    }
+
+    /// Picks an audio track: inside the file where the TV can do that,
+    /// otherwise with a new stream from the server, resumed at the current
+    /// position.
     pub fn set_audio(mut self, index: u32) {
+        if *self.audio.peek() == Some(index) {
+            return;
+        }
+        if let Some(Ok(p)) = self.prepared.peek().as_ref()
+            && let Some(stream) = p.source.stream(index)
+        {
+            self.viewing.picked_audio(&p.item, stream);
+        }
+        if *self.started.peek() && self.switch_in_file(index) {
+            self.audio.set(Some(index));
+            return;
+        }
         let pos = self
             .video
             .peek()
@@ -237,15 +378,17 @@ impl Ctl {
         self.resume_at.set(pos);
         let mut tr = *self.tracks.peek();
         tr.audio = Some(index);
-        if tr.subtitle.is_none() {
-            tr.subtitle = Some(self.current_subtitle());
-        }
+        tr.subtitle = Some(self.current_subtitle());
         self.tracks.set(tr);
     }
 
     /// Picks a subtitle track. Text and PGS are drawn on the device without
     /// touching the video; anything else needs the server to burn it in.
     pub fn set_subtitle(mut self, index: Option<u32>) {
+        if let Some(Ok(p)) = self.prepared.peek().as_ref() {
+            let stream = index.and_then(|i| p.source.stream(i));
+            self.viewing.picked_subtitle(&p.item, stream);
+        }
         let burn = match (index, self.prepared.peek().as_ref()) {
             (Some(i), Some(Ok(p))) => p.source.stream(i).is_some_and(session::needs_burn_in),
             _ => false,
@@ -261,19 +404,51 @@ impl Ctl {
                 .map(|v| v.position())
                 .unwrap_or(0.0);
             self.resume_at.set(pos);
-            if tr.audio.is_none() {
-                tr.audio = self
-                    .prepared
-                    .peek()
-                    .as_ref()
-                    .and_then(|p| p.as_ref().ok())
-                    .and_then(|p| p.audio);
-            }
+            tr.audio = self.audio.peek().or(tr.audio);
             self.tracks.set(tr);
         } else {
             // No reload: just change what's drawn on top. The track choice is
             // remembered for the next reload (audio change) via `subtitle`.
             self.subtitle.set(index);
+        }
+    }
+
+    /// Shows a subtitle track the server has just added, from where the film
+    /// is. That takes asking the server again: the film was opened before the
+    /// track existed.
+    pub fn show_new_subtitle(mut self, index: u32) {
+        let pos = self
+            .video
+            .peek()
+            .as_ref()
+            .map(|v| v.position())
+            .unwrap_or(0.0);
+        self.resume_at.set(pos);
+        // The server numbers it among the others, so the ones after it move up.
+        let moved = |i: u32| if i >= index { i + 1 } else { i };
+        let second = *self.second_pick.peek();
+        self.second_pick.set(second.map(|picked| picked.map(moved)));
+        let mut tr = *self.tracks.peek();
+        tr.subtitle = Some(Some(index));
+        tr.audio = self.audio.peek().or(tr.audio).map(moved);
+        self.tracks.set(tr);
+    }
+
+    /// Makes the original file play track `index`. False when that takes a
+    /// stream from the server, which carries only the track asked for.
+    pub fn switch_in_file(&self, index: u32) -> bool {
+        let (Some(Ok(p)), Some(v)) = (self.prepared.peek().clone(), self.video.peek().clone())
+        else {
+            return false;
+        };
+        if p.plan.rung != Rung::DirectPlay {
+            return false;
+        }
+        let caps = self.caps.read();
+        match audio_switch(&p.source, &caps, Some(index), &v.audio_tracks()) {
+            AudioSwitch::Playing => true,
+            AudioSwitch::To(at) => v.select_audio(at),
+            AudioSwitch::NeedsStream => false,
         }
     }
 
@@ -295,7 +470,12 @@ impl Ctl {
             .unwrap_or(0.0);
         let at = pos.max(*self.resume_at.peek());
         self.resume_at.set(at);
-        self.tracks.write().skip_direct_play = true;
+        let subtitle = self.current_subtitle();
+        let mut tracks = self.tracks.write();
+        tracks.skip_direct_play = true;
+        // Tracks switched to inside the file aren't in `tracks` yet.
+        tracks.audio = self.audio.peek().or(tracks.audio);
+        tracks.subtitle = Some(subtitle);
         true
     }
 
@@ -321,9 +501,12 @@ impl Ctl {
         let at = pos.max(*self.resume_at.peek());
         self.resume_at.set(at);
         self.error.set(None);
+        let subtitle = self.current_subtitle();
         let mut tracks = self.tracks.write();
         tracks.skip_direct_play = true;
         tracks.convert = true;
+        tracks.subtitle = Some(subtitle);
+        tracks.audio = self.audio.peek().or(tracks.audio);
     }
 
     fn current_subtitle(&self) -> Option<u32> {
@@ -346,7 +529,14 @@ impl Ctl {
 
 #[cfg(test)]
 mod tests {
-    use super::volume_setting;
+    use super::{step_sub_delay, volume_setting};
+
+    #[test]
+    fn subtitles_move_a_quarter_second_at_a_time() {
+        assert_eq!(step_sub_delay(0.0, true), 0.25);
+        assert_eq!(step_sub_delay(0.25, false), 0.0);
+        assert_eq!(step_sub_delay(-60.0, false), -60.0);
+    }
 
     #[test]
     fn volume_is_saved_on_the_five_percent_grid() {

@@ -15,7 +15,6 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("taste.daypart.evening", "Your kind of evening"),
     ("taste.daypart.late_night", "Your kind of late night"),
     // Second line of a recommended card: why it's there
-    ("taste.reason.genre", "You like {x}"),
     ("taste.reason.tag", "Similar themes: {x}"),
     ("taste.reason.person", "With {x}"),
     ("taste.reason.studio", "From {x}"),

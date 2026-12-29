@@ -9,9 +9,8 @@ use dioxus_history::{MemoryHistory, provide_history_context};
 use crate::companion::Companion;
 use crate::focus::engine::Direction;
 use crate::focus::keys::{self, RemoteKey, SequenceDetector};
-use crate::focus::{FocusManager, Focusable, use_focus};
+use crate::focus::{FocusManager, Moves, Repeat, use_focus};
 use crate::i18n::t;
-use crate::icons::{Icon, IconView};
 use crate::media::Backdrop;
 use crate::screens::accounts::Accounts;
 use crate::screens::admin::Admin;
@@ -23,14 +22,15 @@ use crate::screens::home::Home;
 use crate::screens::library::Library;
 use crate::screens::music::Music;
 use crate::screens::notices::Notices;
+use crate::screens::patch_notes::{UpdateNotes, WhatsNew};
 use crate::screens::player::Player;
 use crate::screens::requests::RequestsScreen;
 use crate::screens::search::Search;
 use crate::screens::settings::Settings;
-use crate::screens::signin::SignIn;
+use crate::screens::signin::{SignIn, SignInAs};
 use crate::screens::tag::{Genre, Studio};
 use crate::session::{Connection, use_connection};
-use crate::shortcuts::Action;
+use crate::shortcuts::{Action, ColorAction};
 use crate::state::{AppState, use_app};
 
 /// The whole stylesheet, embedded so the app needs no extra network or file
@@ -46,13 +46,16 @@ static FAVICON_ICO: Asset = asset!("/assets/brand/favicon.ico");
 static FAVICON_PNG: Asset = asset!("/assets/brand/favicon-32.png");
 /// Home-screen icon on iPhone and iPad (dark background, iOS rounds it).
 static APPLE_TOUCH_ICON: Asset = asset!("/assets/brand/apple-touch-icon.png");
-/// The L mark beside the name in the top bar (96 px tall, shown at ~1.75rem).
-static TOPBAR_MARK: Asset = asset!("/assets/brand/lumara-mark-96.png");
 
 /// Longest the start-up splash waits for the saved server to answer. After
 /// this Home shows its own "Signing you back in" state instead, so a slow or
 /// unreachable server never leaves the person looking at a still logo.
 const SPLASH_MAX: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// A TV app that was hidden for longer than this checks the connection and the
+/// sign-in when it's back. Shorter than that, a look at another app and back,
+/// the next request finds out by itself.
+const AWAY_CHECK_MS: f64 = 60_000.0;
 
 /// Every screen. Navigation history lives in memory (see [`App`]).
 #[derive(Routable, Clone, PartialEq, Debug)]
@@ -65,9 +68,12 @@ pub enum Route {
         /// Add a server.
         #[route("/connect")]
         Connect {},
-        /// Sign in to the server chosen on Connect.
+        /// Who's watching, on the server chosen before.
         #[route("/signin")]
         SignIn {},
+        /// Password or Quick Connect for the person chosen on SignIn.
+        #[route("/signin/as")]
+        SignInAs {},
         /// A library grid.
         #[route("/library/:id")]
         Library {
@@ -104,6 +110,15 @@ pub enum Route {
         /// In-app notifications (the bell in the top bar).
         #[route("/notifications")]
         Notices {},
+        /// Patch notes of one version of Lumara.
+        #[route("/whats-new/:version")]
+        WhatsNew {
+            /// `whats_new::Version::id`, or `patch_notes::NEWEST`.
+            version: String,
+        },
+        /// Patch notes of a version that isn't installed yet.
+        #[route("/update-notes")]
+        UpdateNotes {},
         /// Server administration (admins only).
         #[route("/server")]
         Admin {},
@@ -171,9 +186,11 @@ pub fn App() -> Element {
             });
         });
     });
+    let look = use_context_provider(|| crate::look::Look::init(state));
     use_context_provider(FocusManager::default);
     let health = use_context_provider(crate::fault::Health::init);
-    let conn = use_context_provider(|| Connection::init(health));
+    let conn =
+        use_context_provider(|| Connection::init(health, state.flag("home.ask_profile", false)));
     let companion = use_context_provider(|| Companion::init(state));
     let settings_sync = use_context_provider(|| crate::settings_sync::SettingsSync::init(state));
     let taste = use_context_provider(|| crate::taste::Taste::init(state, conn));
@@ -183,11 +200,15 @@ pub fn App() -> Element {
         use_context_provider(|| crate::notices::Notices::init(state, conn, actions, requests));
     use_context_provider(|| crate::kids::KidLock::init(conn));
     use_context_provider(crate::queue::PlayQueue::init);
+    use_context_provider(crate::viewing::Viewing::init);
+    use_context_provider(crate::launch::Launch::init);
     let music = use_context_provider(crate::music::MusicPlayer::init);
     use_context_provider(|| Backdrop {
         url: Signal::new(None),
     });
-    let appearance = state.appearance();
+    let appearance = look.read().appearance.clone();
+    // Before anything below draws a clock.
+    lumara_platform::locale::set_hour12(appearance.hour12);
     let vars = appearance.css_vars();
     let motion = state.motion_tier();
     let focus = use_context::<FocusManager>();
@@ -299,15 +320,38 @@ pub fn App() -> Element {
         }
     });
     // The HTML shell's splash stays up while the saved session is restored,
-    // so the first thing after the logo is the person's own Home screen.
+    // so the first thing after the logo is the person's own Home screen. For
+    // someone signed out, the first server or profile screen takes it away
+    // (`crate::screens::entry`).
     use_effect(move || {
-        if *conn.status.read() != crate::session::Status::Restoring {
+        if *conn.status.read() == crate::session::Status::Ready {
             lumara_platform::boot::dismiss_splash();
         }
     });
     use_future(|| async {
         crate::time::sleep(SPLASH_MAX).await;
         lumara_platform::boot::dismiss_splash();
+    });
+    // A TV hides the app instead of closing it (the player looks after its own
+    // video, see `screens::player::away`). Music stops with it, and after a
+    // while away the connection and the sign-in are checked before anything
+    // needs them.
+    use_future(move || async move {
+        if !lumara_platform::lifecycle::suspends_hidden_apps(state.platform()) {
+            return;
+        }
+        let mut events = lumara_platform::lifecycle::Visibility::listen();
+        let mut hidden_at = None::<f64>;
+        while let Some(shown) = events.next().await {
+            if !shown {
+                hidden_at = Some(crate::time::now_ms());
+                music.pause();
+            } else if let Some(at) = hidden_at.take()
+                && crate::time::now_ms() - at >= AWAY_CHECK_MS
+            {
+                health.try_now();
+            }
+        }
     });
     // Keys that land on <body> (nothing focused) still reach the app.
     use_hook(|| lumara_platform::keys::bridge_body_keys(".lm-player, .lm-root"));
@@ -316,6 +360,12 @@ pub fn App() -> Element {
     // TV, desktop or touch layout; also decides what 1rem is (see `form`).
     let form = state.form();
     let font_size = form.root_font_size(appearance.text_scale);
+    let packaged = lumara_platform::packaged::is_packaged();
+    // Only a TV offers this one; elsewhere it's always "always".
+    let card_titles = state.choice("home.card_titles", "always");
+    // When someone last did something, for the screen saver.
+    let idle = use_context_provider(crate::screensaver::Idle::default);
+    let (idle_input, idle_keys) = (idle.clone(), idle);
 
     rsx! {
         style { {CSS} }
@@ -325,9 +375,12 @@ pub fn App() -> Element {
         if form == crate::form::FormFactor::Tv {
             style { "html, body {{ scrollbar-width: none; }} html::-webkit-scrollbar, body::-webkit-scrollbar {{ display: none; }}" }
         }
-        document::Link { rel: "icon", href: FAVICON_ICO, sizes: "48x48" }
-        document::Link { rel: "icon", r#type: "image/png", href: FAVICON_PNG, sizes: "32x32" }
-        document::Link { rel: "apple-touch-icon", href: APPLE_TOUCH_ICON }
+        // A TV app has no browser tab; its launcher icon comes from the package.
+        if !packaged {
+            document::Link { rel: "icon", href: FAVICON_ICO, sizes: "48x48" }
+            document::Link { rel: "icon", r#type: "image/png", href: FAVICON_PNG, sizes: "32x32" }
+            document::Link { rel: "apple-touch-icon", href: APPLE_TOUCH_ICON }
+        }
         div {
             class: "lm-app",
             style: "{vars}",
@@ -339,15 +392,18 @@ pub fn App() -> Element {
             "data-focus-style": "{appearance.focus_style}",
             "data-backdrops": if appearance.backdrops { "on" } else { "off" },
             "data-form": "{form.attr()}",
+            "data-card-titles": "{card_titles}",
             // Pads screens so the mini player never covers their last row.
             "data-mini": if music.active() { "on" } else { "off" },
             // Mouse or keys: see `FocusManager::note_input`.
             onmousemove: move |evt: MouseEvent| {
                 let p = evt.screen_coordinates();
                 focus_input.note_input(Some((p.x, p.y)), form == crate::form::FormFactor::Desktop);
+                idle_input.touch();
             },
             onkeydown: move |_| {
                 focus_keys.note_input(None, false);
+                idle_keys.touch();
             },
             Router::<Route> {}
             // Outside the router so music survives every screen change.
@@ -409,27 +465,44 @@ fn Shell() -> Element {
     let focus = use_focus();
     let nav = navigator();
     let route = use_route::<Route>();
+    // Before the screen itself renders, so it can ask where to put focus.
+    focus.arrive(&route.to_string());
     let mut sequence = use_signal(SequenceDetector::default);
+    let mut repeat = use_hook(|| CopyValue::new(Repeat::default()));
     let mut shortcuts_open = use_signal(|| false);
     let shortcuts = state.flag("navigation.keyboard_shortcuts", true)
         && state.form() == crate::form::FormFactor::Desktop;
-    let appearance = state.appearance();
 
     let conn = use_connection();
     let backdrop = use_context::<Backdrop>();
-    let on_home = matches!(route, Route::Home {});
-    let on_settings = matches!(route, Route::Settings { .. });
-    let on_search = matches!(route, Route::Search {});
-    let on_accounts = matches!(route, Route::Accounts {});
-    let on_admin = matches!(route, Route::Admin {});
-    let on_discover = matches!(
+    // Pages that aren't about a title have the plain background; the last
+    // title's colors would only look like a stain there.
+    let plain = matches!(
         route,
-        Route::Discover {} | Route::DiscoverAll { .. } | Route::RequestTitle { .. }
+        Route::Search {}
+            | Route::Accounts {}
+            | Route::Notices {}
+            | Route::WhatsNew { .. }
+            | Route::UpdateNotes {}
+            | Route::Admin {}
+            | Route::Requests { .. }
+            | Route::Settings { .. }
+            | Route::Connect {}
     );
-    let on_requests = matches!(route, Route::Requests { .. });
-    let requests = crate::requests::use_requests();
-    let req_features = requests.features.read().clone();
-    let requests_tab = crate::screens::requests::Tab::first(&req_features);
+    let page = route.to_string();
+    let mut picture = backdrop.url;
+    let top = focus.clone();
+    use_effect(use_reactive!(|(plain, page)| {
+        let _ = page;
+        // A new screen starts at its top, not where the last one was scrolled
+        // to. After Back, the control the person left from decides.
+        if top.return_target().is_none() {
+            lumara_platform::reveal::to_top();
+        }
+        if plain && picture.peek().is_some() {
+            picture.set(None);
+        }
+    }));
     let admin = *conn.admin.read();
     let signed_in = conn.active.read().clone();
     // During an admins-only maintenance window the content screens would only
@@ -450,11 +523,18 @@ fn Shell() -> Element {
     // Connection trouble (crate::fault). Accounts, settings and sign-in stay
     // usable: they're how a person gets out of it.
     let health = crate::fault::use_health();
+    // Choosing a server and signing in fill the screen: no top bar.
+    let entry = match route {
+        Route::Connect {} | Route::SignIn {} | Route::SignInAs {} => true,
+        Route::Home {} => *conn.status.read() == crate::session::Status::SignedOut,
+        _ => false,
+    };
+    // A title the TV asked for opens once there's a person to open it as.
+    let can_open =
+        !entry && signed_in.is_some() && *conn.status.read() == crate::session::Status::Ready;
     let fault_free = signed_in.is_none()
-        || matches!(
-            route,
-            Route::Accounts {} | Route::Connect {} | Route::SignIn {} | Route::Settings { .. }
-        );
+        || entry
+        || matches!(route, Route::Accounts {} | Route::Settings { .. });
     let expired = *health.reach.read() == lumara_core::health::Reach::Expired;
     let down = *health.full_screen.read() && !health.is_quiet();
     let reload = *health.reload.read();
@@ -474,13 +554,25 @@ fn Shell() -> Element {
                 | Route::Requests { .. }
         );
 
+    // Settings on a TV fills the screen exactly and scrolls inside itself.
+    let layer = if entry {
+        "lm-layer lm-layer-entry"
+    } else if matches!(route, Route::Settings { .. })
+        && !kid_gate
+        && state.form() == crate::form::FormFactor::Tv
+    {
+        "lm-layer lm-layer-fixed"
+    } else {
+        "lm-layer"
+    };
+
     rsx! {
         div {
             class: "lm-root",
             // Focusable (not tabbable) so the body key bridge can hand it keys.
             tabindex: "-1",
-            // On Home the browser's Back leaves the page (see `history`).
-            "data-home": if matches!(route, Route::Home {}) { "true" } else { "false" },
+            // On the first screen the browser's Back leaves the page (see `history`).
+            "data-home": if matches!(route, Route::Home {}) || (entry && !nav.can_go_back()) { "true" } else { "false" },
             onkeydown: move |evt: KeyboardEvent| {
                 let key_name = evt.key().to_string();
                 // Inside a text field, Left/Right move the caret and Backspace
@@ -544,8 +636,18 @@ fn Shell() -> Element {
                     let remember = state.flag("navigation.remember_position", true);
                     let wrap = state.flag("navigation.wrap_rows", false);
                     let f = focus.clone();
+                    let fresh = !evt.is_auto_repeating();
+                    let speed = state.choice("tv.key_repeat", "standard");
+                    let moves = repeat.write().press(&speed, crate::time::now_ms(), !fresh);
+                    if moves == Moves::None {
+                        return;
+                    }
                     spawn(async move {
-                        f.navigate(dir, remember, wrap).await;
+                        f.navigate(dir, remember, wrap, fresh).await;
+                        if let Moves::Two(wait) = moves {
+                            crate::time::sleep(wait).await;
+                            f.navigate(dir, remember, wrap, fresh).await;
+                        }
                     });
                     return;
                 }
@@ -559,114 +661,45 @@ fn Shell() -> Element {
                     }
                     return;
                 }
+                // The remote's color buttons. In the player these two leave it,
+                // which saves the place; everything else is the player's.
+                match crate::shortcuts::color_key(&state, k) {
+                    Some(ColorAction::Do(Action::Search)) => {
+                        evt.prevent_default();
+                        if !matches!(current_route(), Route::Search {}) {
+                            nav.push(Route::Search {});
+                        }
+                        return;
+                    }
+                    Some(ColorAction::Do(Action::Home)) => {
+                        evt.prevent_default();
+                        nav.replace(Route::Home {});
+                        return;
+                    }
+                    _ => {}
+                }
                 if k == RemoteKey::Back {
                     evt.prevent_default();
                     if nav.can_go_back() {
-                        nav.go_back();
-                    } else if !matches!(current_route(), Route::Home {}) {
+                        focus.go_back();
+                    } else if !entry && !matches!(current_route(), Route::Home {}) {
                         nav.replace(Route::Home {});
+                    } else if !evt.is_auto_repeating() {
+                        // The first screen: on a TV, Back leaves the app. Holding
+                        // Back to get here must not fall out of it, so only a
+                        // fresh press counts.
+                        lumara_platform::lifecycle::leave_app();
                     }
                 }
             },
-            div { class: "lm-backdrop",
-                // Keyed by URL so each new image fades in over the previous one.
-                if let Some(u) = backdrop_url {
-                    div { key: "{u}", class: "lm-backdrop-image", style: "background-image: url('{u}');" }
-                }
-            }
-            div { class: "lm-layer",
-                header { class: "lm-topbar",
-                    div { class: "lm-brand",
-                        // Decorative: the name next to it is the accessible label.
-                        img { class: "lm-brand-mark", src: TOPBAR_MARK, alt: "", "aria-hidden": "true" }
-                        "{t(\"app.name\")}"
-                    }
-                    nav { class: "lm-nav lm-glass", "aria-label": "Main",
-                        Focusable {
-                            id: "nav-home",
-                            group: "nav".to_string(),
-                            class: "lm-nav-item",
-                            current: on_home,
-                            onactivate: move |_| { nav.replace(Route::Home {}); },
-                            "{t(\"nav.home\")}"
-                        }
-                        if signed_in.is_some() {
-                            Focusable {
-                                id: "nav-search",
-                                group: "nav".to_string(),
-                                class: "lm-nav-item",
-                                current: on_search,
-                                onactivate: move |_| { nav.push(Route::Search {}); },
-                                "{t(\"nav.search\")}"
-                            }
-                        }
-                        if signed_in.is_some() && req_features.can_discover() && !kid_locked {
-                            Focusable {
-                                id: "nav-discover",
-                                group: "nav".to_string(),
-                                class: "lm-nav-item",
-                                current: on_discover,
-                                onactivate: move |_| { nav.push(Route::Discover {}); },
-                                "{t(\"nav.discover\")}"
-                            }
-                        }
-                        if let Some(tab) = requests_tab.filter(|_| signed_in.is_some() && !kid_locked) {
-                            Focusable {
-                                id: "nav-requests",
-                                group: "nav".to_string(),
-                                class: "lm-nav-item",
-                                current: on_requests,
-                                onactivate: move |_| { nav.push(Route::Requests { tab: tab.id().to_string() }); },
-                                "{t(\"nav.requests\")}"
-                            }
-                        }
-                        if !kid_locked { Focusable {
-                            id: "nav-settings",
-                            group: "nav".to_string(),
-                            class: "lm-nav-item",
-                            current: on_settings,
-                            onactivate: move |_| { nav.push(Route::Settings { section: "appearance".into() }); },
-                            "{t(\"nav.settings\")}"
-                        } }
-                        if admin && !kid_locked {
-                            Focusable {
-                                id: "nav-admin",
-                                group: "nav".to_string(),
-                                class: "lm-nav-item",
-                                current: on_admin,
-                                onactivate: move |_| { nav.push(Route::Admin {}); },
-                                "{t(\"nav.admin\")}"
-                            }
-                        }
-                    }
-                    div { class: "lm-topbar-end",
-                        if appearance.clock { Clock {} }
-                        if signed_in.is_some() { NoticesBell { current: matches!(route, Route::Notices {}) } }
-                        Focusable {
-                            id: "nav-account",
-                            group: "nav".to_string(),
-                            class: "lm-nav-item lm-account-chip",
-                            current: on_accounts,
-                            label: t("accounts.title").to_string(),
-                            // A toggle: on the Accounts screen it goes back to where you were.
-                            onactivate: move |_| {
-                                if on_accounts {
-                                    if nav.can_go_back() { nav.go_back(); } else { nav.replace(Route::Home {}); }
-                                } else {
-                                    nav.push(Route::Accounts {});
-                                }
-                            },
-                            match signed_in {
-                                Some(a) => rsx! { span { class: "lm-avatar", "aria-hidden": "true", "{a.user_name.chars().next().unwrap_or('?').to_uppercase()}" } span { class: "lm-account-name", "{a.user_name}" } },
-                                None => rsx! { span { class: "lm-account-signin", "{t(\"accounts.sign_in\")}" } },
-                            }
-                        }
-                    }
-                }
+            crate::launch::OpenLaunched { ready: can_open }
+            crate::media::ScreenBackdrop { url: backdrop_url }
+            div { class: layer,
+                if !entry { crate::topbar::TopBar { route: route.clone(), kid_locked } }
                 main {
                     // The sign-in screens show their own notice for the server
                     // being signed in to, and the lockout screen says it all.
-                    if !locked && !matches!(route, Route::SignIn {} | Route::Connect {}) {
+                    if !locked && !entry {
                         crate::notice::MaintenanceBanner {}
                     }
                     if !fault_free {
@@ -694,6 +727,9 @@ fn Shell() -> Element {
             if shortcuts_open() {
                 ShortcutList { onclose: move |_| shortcuts_open.set(false) }
             }
+            if state.form() == crate::form::FormFactor::Tv {
+                crate::screensaver::ScreenSaver { playing: matches!(route, Route::Player { .. }) }
+            }
             if crate::devtools_enabled() && *state.dev_open.read() {
                 crate::dev::DevOverlay {}
             }
@@ -709,39 +745,6 @@ fn Shell() -> Element {
 #[component]
 fn RouteOutlet() -> Element {
     rsx! { Outlet::<Route> {} }
-}
-
-/// The bell in the top bar: opens the notifications list, with the number
-/// not seen yet (hidden at 0). Pressing it on the list goes back.
-#[component]
-fn NoticesBell(current: bool) -> Element {
-    let notices = crate::notices::use_notices();
-    let nav = navigator();
-    let unread = notices.unread();
-    let label = if unread == 0 {
-        t("notices.title").to_string()
-    } else {
-        crate::i18n::count(unread, "notices.bell_one", "notices.bell_many")
-    };
-    let badge = if unread > 9 {
-        "9+".to_string()
-    } else {
-        unread.to_string()
-    };
-    rsx! {
-        Focusable { id: "nav-notices", group: "nav".to_string(), class: "lm-nav-item lm-bell", current,
-            label: label.clone(), tooltip: label,
-            onactivate: move |_| {
-                if current {
-                    if nav.can_go_back() { nav.go_back(); } else { nav.replace(Route::Home {}); }
-                } else {
-                    nav.push(Route::Notices {});
-                }
-            },
-            IconView { icon: Icon::Bell }
-            if unread > 0 { span { class: "lm-bell-badge", "aria-hidden": "true", "{badge}" } }
-        }
-    }
 }
 
 /// The "?" overlay listing keyboard shortcuts, with the keys currently set
@@ -790,24 +793,25 @@ fn ShortcutList(onclose: EventHandler<()>) -> Element {
     }
 }
 
+/// Leaves the server and sign-in screens for Home, forgetting them: Back on
+/// Home must not open the sign-in screen again.
+pub(crate) fn go_home() {
+    let nav = navigator();
+    while nav.can_go_back() {
+        crate::app::go_back();
+    }
+    nav.replace(Route::Home {});
+}
+
+/// Goes back one screen (see [`FocusManager::go_back`]), for buttons and
+/// tasks that have no focus manager at hand.
+pub(crate) fn go_back() {
+    consume_context::<FocusManager>().go_back();
+}
+
 /// Returns the current route outside the render body (inside an event handler).
 fn current_route() -> Route {
     router().current::<Route>()
-}
-
-/// Top-right clock in the device's 12- or 24-hour format, updated every 15 seconds (minute precision is enough and
-/// keeps wake-ups rare on TVs).
-#[component]
-fn Clock() -> Element {
-    let mut now = use_signal(|| crate::time::clock_in(0));
-    use_future(move || async move {
-        loop {
-            crate::time::sleep(Duration::from_secs(15)).await;
-            now.set(crate::time::clock_in(0));
-        }
-    });
-    let text = now().unwrap_or_default();
-    rsx! { div { class: "lm-clock", "aria-label": "Time", "{text}" } }
 }
 
 /// Moves focus to `id` once it's on screen, for screens whose content
@@ -820,6 +824,11 @@ pub fn FocusWhenReady(id: String) -> Element {
     use_hook(move || {
         let f = focus.clone();
         spawn(async move {
+            // Coming back, focus belongs where it was left (see
+            // `use_initial_focus`), not on this.
+            if f.return_target().is_some() {
+                return;
+            }
             for _ in 0..20 {
                 let free = f.current().is_none_or(|c| c.starts_with("nav-"));
                 if !free {
@@ -847,6 +856,11 @@ pub fn FocusWhenReady(id: String) -> Element {
 /// - with no preference, or if it doesn't appear within ~1 s while other
 ///   content has, the screen's first control (never the top bar while there's
 ///   content) is focused.
+///
+/// After Back, the control the person left from comes before all of these. It
+/// is often a card in a row that has to load again, so a short wait passes
+/// without focus on anything; then the usual choice gets it, and the card
+/// still takes over if it turns up before the person moves.
 pub fn use_initial_focus(preferred: impl Into<String>) {
     let focus = use_focus();
     let preferred: String = preferred.into();
@@ -855,6 +869,53 @@ pub fn use_initial_focus(preferred: impl Into<String>) {
         let preferred = preferred.clone();
         spawn(async move {
             const STEP: Duration = Duration::from_millis(25);
+            /// How long a card may take before something else gets focus.
+            const RETURN_FIRST: u32 = 60;
+            /// How long the card may still take over from that.
+            const RETURN_LATE: u32 = 200;
+            if let Some(target) = f.return_target() {
+                for _ in 0..RETURN_FIRST {
+                    if f.current_is_registered() || f.focus(&target) {
+                        break;
+                    }
+                    crate::time::sleep(STEP).await;
+                }
+                if f.current_is_registered() && f.current().as_deref() != Some(target.as_str()) {
+                    f.settled();
+                    return;
+                }
+                crate::time::sleep(STEP).await;
+                if f.current().as_deref() != Some(target.as_str()) {
+                    let late = f.clone();
+                    spawn(async move {
+                        // Whatever the code below settles on.
+                        let mut stand_in = None;
+                        for _ in 0..RETURN_LATE {
+                            crate::time::sleep(STEP).await;
+                            if stand_in.is_none() {
+                                stand_in = late.current();
+                            } else if late.current() != stand_in {
+                                break;
+                            }
+                            if late.focus(&target) {
+                                break;
+                            }
+                        }
+                        late.settled();
+                    });
+                } else {
+                    f.settled();
+                    // Rows above it may still load and push it out of view.
+                    for _ in 0..4 {
+                        crate::time::sleep(Duration::from_millis(350)).await;
+                        if f.current().as_deref() != Some(target.as_str()) {
+                            break;
+                        }
+                        f.show(&target).await;
+                    }
+                    return;
+                }
+            }
             for i in 0..120 {
                 if f.current_is_registered() {
                     return;

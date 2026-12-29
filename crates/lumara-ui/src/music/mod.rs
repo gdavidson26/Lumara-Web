@@ -218,8 +218,17 @@ impl MusicPlayer {
         let prefs = session::prefs(&app);
         dioxus::core::spawn_forever(async move {
             let Some(server) = conn.server() else { return };
-            let result =
-                session::prepare(server.as_ref(), &song.id, 0.0, tracks, &prefs, None, None).await;
+            let result = session::prepare(
+                server.as_ref(),
+                &song.id,
+                0.0,
+                tracks,
+                &prefs,
+                &session::capabilities(),
+                |_| lumara_playback::Languages::default(),
+                None,
+            )
+            .await;
             if *self.generation.peek() != generation {
                 return;
             }
@@ -246,6 +255,8 @@ impl MusicPlayer {
             let src = VideoSource {
                 url: prepared.url.clone(),
                 hls: matches!(prepared.plan.target, StreamTarget::Hls(_)),
+                device_hls: crate::screens::player::session::capabilities().device_hls,
+                opens_at_place: false,
                 start_seconds: 0.0,
             };
             self.current.set(Some(prepared));

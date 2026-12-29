@@ -10,6 +10,8 @@
 //! This type is never used directly by screens: adapters wrap it in
 //! `lumara_core::http::GuardedClient`, which enforces the egress allowlist.
 
+#[cfg(any(target_arch = "wasm32", test))]
+use lumara_core::http::Trim;
 use lumara_core::http::{BoxFuture, HttpRequest, HttpResponse, Method, Transport};
 use lumara_core::{CoreError, CoreResult};
 
@@ -70,8 +72,66 @@ impl Transport for HttpTransport {
                 .text()
                 .await
                 .map_err(|e| CoreError::Network(e.to_string()))?;
+            #[cfg(target_arch = "wasm32")]
+            let body = if req.trim.is_empty() || !(200..300).contains(&status) {
+                body
+            } else {
+                web::lm_trim_json(&body, &trim_rules(req.trim))
+            };
             Ok(HttpResponse { status, body })
         })
+    }
+}
+
+/// The [`Trim`] list as text for the page's script: `path` to drop a field,
+/// `path#n` to keep a list's first `n` entries, separated by spaces.
+#[cfg(any(target_arch = "wasm32", test))]
+fn trim_rules(trim: &[Trim]) -> String {
+    trim.iter()
+        .map(|t| match t {
+            Trim::Drop(path) => (*path).to_string(),
+            Trim::First(path, n) => format!("{path}#{n}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(inline_js = r#"
+// Takes out the parts of a JSON answer nobody will read. Gives the text back as
+// it was if it isn't JSON, so the caller reports that error.
+export function lm_trim_json(text, rules) {
+  try {
+    const data = JSON.parse(text);
+    for (const rule of rules.split(' ')) {
+      const parts = rule.split('#');
+      const path = parts[0].split('.');
+      const last = path.pop();
+      let at = [data];
+      for (const name of path) {
+        const next = [];
+        for (const o of at) {
+          const v = o[name];
+          for (const x of Array.isArray(v) ? v : [v]) if (x && typeof x === 'object') next.push(x);
+        }
+        at = next;
+      }
+      for (const o of at) {
+        if (parts.length < 2) o[last] = undefined;
+        else if (Array.isArray(o[last]) && o[last].length > +parts[1]) o[last].length = +parts[1];
+      }
+    }
+    return JSON.stringify(data);
+  } catch (e) {
+    return text;
+  }
+}
+"#)]
+    extern "C" {
+        pub fn lm_trim_json(text: &str, rules: &str) -> String;
     }
 }
 
@@ -134,5 +194,19 @@ impl OnlineEvents {
     pub async fn next(&mut self) -> Option<bool> {
         use futures_core::Stream;
         std::future::poll_fn(|cx| std::pin::Pin::new(&mut self.rx).poll_next(cx)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trims_are_written_as_rules() {
+        let rules = trim_rules(&[
+            Trim::First("Items.People", 16),
+            Trim::Drop("Items.People.Role"),
+        ]);
+        assert_eq!(rules, "Items.People#16 Items.People.Role");
     }
 }

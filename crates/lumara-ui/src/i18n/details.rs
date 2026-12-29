@@ -5,18 +5,25 @@
 /// English strings, `(key, text)`.
 pub(super) const EN: &[(&str, &str)] = &[
     // Library, details, search, accounts
-    ("library.items", "titles"),
     ("library.loading_more", "Loading more titles\u{2026}"),
     ("library.showing", "Showing {shown} of {total}"),
+    ("details.not_found", "This title isn't here anymore"),
     (
-        "details.not_found",
-        "This title couldn't be loaded. It may have been removed from the server.",
+        "details.not_found_text",
+        "It was removed from the server, or it belongs to another one.",
     ),
+    ("details.load_failed", "This page couldn't be loaded"),
+    ("common.go_home", "Go to Home"),
     ("details.episodes", "Episodes"),
     ("details.cast", "Cast and crew"),
     ("search.label", "Search"),
     ("search.placeholder", "Titles, shows, episodes"),
-    ("search.none", "Nothing matches that search."),
+    ("search.none", "Nothing matches that search"),
+    (
+        "search.none_text",
+        "Check the spelling, or try one word of the title or an actor's name.",
+    ),
+    ("search.genres", "Browse by genre"),
     ("search.movies", "Movies"),
     ("search.shows", "Shows"),
     ("search.episodes", "Episodes"),
@@ -32,11 +39,6 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("accounts.sign_in", "Sign in"),
     // Ratings and availability (Companion plugin, MDBList/TMDB)
     ("ratings.title", "Ratings"),
-    ("ratings.where", "Where to watch"),
-    ("ratings.stream", "Stream on {list}"),
-    ("ratings.rent", "Rent on {list}"),
-    ("ratings.buy", "Buy on {list}"),
-    ("ratings.more", "{list} and {n} more"),
     // Maintenance notice (Companion plugin)
     (
         "notice.scheduled",

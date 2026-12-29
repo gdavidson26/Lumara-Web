@@ -56,8 +56,8 @@ use std::time::Duration;
 use dioxus::prelude::*;
 use lumara_core::admin::system::SystemOverview;
 
-use crate::app::use_initial_focus;
-use crate::components::{Button, ConfirmDialog, Dialog};
+use crate::app::{Route, use_initial_focus};
+use crate::components::{Button, ConfirmDialog, Dialog, EmptyState};
 use crate::focus::Focusable;
 use crate::i18n::t;
 use crate::icons::{Icon, IconView};
@@ -210,6 +210,18 @@ pub(crate) fn use_stock_base() -> Option<String> {
     conn.active.read().as_ref().map(|a| a.server_url.clone())
 }
 
+/// What anyone else sees here, from an old link.
+#[component]
+fn NotAdmin() -> Element {
+    let nav = navigator();
+    use_initial_focus("admin-home");
+    rsx! {
+        EmptyState { icon: Icon::Info, title: t("admin.not_admin").to_string(),
+            Button { id: "admin-home", primary: true, label: t("common.go_home").to_string(), onactivate: move |_| { nav.push(Route::Home {}); } }
+        }
+    }
+}
+
 /// The Server screen.
 #[component]
 pub fn Admin() -> Element {
@@ -234,6 +246,7 @@ pub fn Admin() -> Element {
     // Hooks before the early return (Dioxus requires a fixed hook order).
     let requests = crate::requests::use_requests();
     let stock_base = use_stock_base();
+    let focus = crate::focus::use_focus();
     let app = crate::state::use_app();
     let mut overview = ctx.overview;
     let mut waiting = ctx.plugins_waiting;
@@ -261,7 +274,7 @@ pub fn Admin() -> Element {
         spawn(follow_restart(ctx, server));
     });
     if !*conn.admin.read() {
-        return rsx! { p { class: "lm-hint", role: "status", "{t(\"admin.not_admin\")}" } };
+        return rsx! { NotAdmin {} };
     }
     let dashboard_url = stock_base.as_deref().map(dashboard_address);
     // The Apps tab only appears when the plugin manages Seerr or an *arr app.
@@ -301,8 +314,16 @@ pub fn Admin() -> Element {
             && (*t != Tab::Household || plugin)
     })
     .collect();
+    // Sixteen pages are a menu at the side, as in Settings; a phone keeps them
+    // in a line to swipe through.
+    let side = app.form() != crate::form::FormFactor::Touch;
+    let menu_group = if side { "admin-menu" } else { "admin-tabs" };
+    let open_id = tabs
+        .iter()
+        .find(|(_, which, _)| *which == tab())
+        .map(|(id, _, _)| id.to_string());
     rsx! {
-        section { class: "lm-admin",
+        section { class: if side { "lm-admin lm-admin-wide" } else { "lm-admin" },
             header { class: "lm-page-head lm-admin-head",
                 h1 { "{t(\"admin.title\")}" }
                 // For what Lumara doesn't edit (tuners, branding, task
@@ -312,9 +333,11 @@ pub fn Admin() -> Element {
                         onactivate: move |_| lumara_platform::hosted::open_in_new_tab(&url) }
                 }
             }
-            div { class: "lm-seasons lm-admin-tabs", role: "tablist",
+            div { class: if side { "lm-settings lm-admin-frame" } else { "" },
+            div { class: if side { "lm-settings-nav lm-glass" } else { "lm-seasons lm-admin-tabs" }, role: "tablist",
+                "aria-label": "{t(\"admin.title\")}", "aria-orientation": if side { "vertical" } else { "horizontal" },
                 for (id, which, key) in tabs {
-                    Focusable { key: "{id}", id: id.to_string(), group: "admin-tabs".to_string(), class: "lm-nav-item",
+                    Focusable { key: "{id}", id: id.to_string(), group: menu_group.to_string(), class: if side { "lm-section-link" } else { "lm-nav-item" },
                         current: tab() == which, role: "tab",
                         onactivate: move |_| if which != *tab.peek() {
                             if *unsaved.peek() { pending.set(Some(which)); } else { tab.set(which); }
@@ -323,6 +346,10 @@ pub fn Admin() -> Element {
                     }
                 }
             }
+            div { class: "lm-admin-panel",
+                // Left returns to the open page's entry in the menu, not to
+                // one that was only passed on the way here.
+                onfocusin: move |_| if side && let Some(open) = &open_id { focus.remember(menu_group, open) },
             PowerStatus {}
             RestartBanner {}
             match tab() {
@@ -342,6 +369,8 @@ pub fn Admin() -> Element {
                 Tab::Apps => rsx! { apps::Apps {} },
                 Tab::Defaults => rsx! { defaults::Defaults {} },
                 Tab::Household => rsx! { household::Household {} },
+            }
+            }
             }
             ConfirmPower {}
             if let Some(next) = pending() {

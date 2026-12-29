@@ -1,10 +1,10 @@
-//! Item details: banner with logo, facts, overview, cast, and for shows the
-//! seasons and episodes.
+//! Item details: banner with logo, one line of facts, overview and the
+//! buttons; below them the episodes, cast and related titles, and at the end
+//! everything else that's known (`about`).
 //!
 //! Films and episodes get Play (or Resume plus "From the beginning" when
-//! there's a saved position); shows get a button that jumps to the episodes.
-//! Everything gets a watched toggle, and films and episodes show format
-//! badges (resolution, HDR, codecs) from the file's streams.
+//! there's a saved position); shows get the episode to watch next. Everything
+//! gets a watched toggle.
 //!
 //! With the Companion plugin on the server, films and shows can also be
 //! hidden from Home and libraries, and the page shows the viewer's bookmarks
@@ -12,6 +12,7 @@
 //! plugin, it also offers the watchlist, "Request more", problem reports and
 //! (for admins) the *arr tools; see `requests`.
 
+mod about;
 mod bookmarks;
 pub(crate) mod facts;
 mod lists;
@@ -28,11 +29,11 @@ use lumara_core::CoreError;
 use lumara_core::health::Reach;
 use lumara_core::model::{ItemKind, MediaItem};
 
-pub use facts::{detail_facts, external_links, file_size, format_badges, long_date};
+pub use facts::{file_size, format_badges, highlights, long_date};
 
 use crate::app::{Route, use_initial_focus};
 use crate::companion::use_companion;
-use crate::components::{Button, CardStyle, IconButton, Row};
+use crate::components::{Button, CardStyle, EmptyState, IconButton, Row};
 use crate::focus::{Focusable, use_focus};
 use crate::i18n::t;
 use crate::icons::Icon;
@@ -77,6 +78,15 @@ fn DetailsScreen(id: String) -> Element {
             Some(server.item(&item_id).await)
         }
     });
+    // A show's button plays the next episode; which one that is comes from
+    // the server, after the page.
+    let next = use_resource(move || {
+        let show = match &*loader.read() {
+            Some(Some(Ok(item))) if item.kind == ItemKind::Series => Some(item.id.clone()),
+            _ => None,
+        };
+        async move { conn.server()?.next_in_show(&show?).await.ok().flatten() }
+    });
     use_initial_focus("details-primary");
     let health = crate::fault::use_health();
     let mut saving = use_signal(|| false);
@@ -108,10 +118,15 @@ fn DetailsScreen(id: String) -> Element {
         Some(Err(_)) if *health.reach.read() != Reach::Ok => return rsx! {},
         // Only a real "not found" says the title may be gone.
         None | Some(Err(CoreError::Http { status: 404 })) => {
-            return rsx! { p { class: "lm-form-error", role: "alert", "{t(\"details.not_found\")}" } };
+            return rsx! { NotFound {} };
         }
         Some(Err(e)) => {
-            return rsx! { p { class: "lm-form-error", role: "alert", "{crate::fault::error_text(&e)}" } };
+            return rsx! {
+                EmptyState { icon: Icon::Info, problem: true, title: t("details.load_failed").to_string(), text: crate::fault::error_text(&e),
+                    Button { id: "details-primary", primary: true, label: t("fault.try_again").to_string(), onactivate: move |_| health.reload_screen() }
+                    Button { id: "details-back", label: t("common.back").to_string(), onactivate: move |_| crate::app::go_back() }
+                }
+            };
         }
     };
     // Collections and playlists are lists of titles, with their own pages.
@@ -154,11 +169,10 @@ fn DetailsScreen(id: String) -> Element {
     // Songs go to the background music player; see `PlayQueue::play_item`.
     let queue = consume_context::<crate::queue::PlayQueue>();
     let (play_item, start_item) = (item.clone(), item.clone());
-    let badges = format_badges(&item.streams);
-    let facts = detail_facts(&item);
-    let links = external_links(&item);
-    // Links open another site, which only makes sense with a browser at hand.
-    let pointer = crate::state::use_app().form() != crate::form::FormFactor::Tv;
+    let badges = highlights(&item.streams);
+    let touch = crate::state::use_app().form() == crate::form::FormFactor::Touch;
+    let next_episode = next.read().clone().flatten();
+    let next_label = next_episode.as_ref().map(next_label);
     let played = item.user.played;
     let watched_id = item.id.clone();
     // Marks watched or unwatched; the page (and Home's rows) then reload so
@@ -235,24 +249,19 @@ fn DetailsScreen(id: String) -> Element {
                 div { class: "lm-spotlight-shade" }
             }
             div { class: "lm-details-body",
-                if let Some(l) = logo {
-                    if own_logo {
-                        h1 { class: "lm-logo-title", img { class: "lm-logo", src: "{l}", alt: "{item.title}" } }
-                    } else {
-                        img { class: "lm-logo", src: "{l}", alt: "{series_name}" }
-                        h1 { class: "lm-details-name lm-clamp-2", title: "{item.title}", "{item.title}" }
-                    }
+                if logo.is_some() && !own_logo {
+                    crate::media::TitleLogo { src: logo, class: "lm-logo", title: series_name.clone() }
+                    h1 { class: "lm-details-name lm-clamp-2", title: "{item.title}", "{item.title}" }
                 } else {
-                    // Very long titles are clamped (the full title stays in the tooltip).
-                    h1 { class: "lm-spotlight-title lm-clamp-3", title: "{item.title}", "{item.title}" }
-                }
-                p { class: "lm-meta", "{meta}" }
-                if !badges.is_empty() {
-                    div { class: "lm-badges", "aria-label": "{t(\"details.formats\")}",
-                        for b in badges.iter() { span { key: "{b}", class: "lm-badge", "{b}" } }
+                    crate::media::TitleLogo { src: logo, class: "lm-logo", title: item.title.clone(), heading: true,
+                        // Very long titles are clamped (the full title stays in the tooltip).
+                        h1 { class: "lm-spotlight-title lm-clamp-3", title: "{item.title}", "{item.title}" }
                     }
                 }
-                if let Some(tl) = item.tagline.clone() { p { class: "lm-tagline", "{tl}" } }
+                div { class: "lm-meta lm-meta-line",
+                    span { "{meta}" }
+                    for b in badges.iter() { span { key: "{b}", class: "lm-badge", "{b}" } }
+                }
                 if let Some(o) = item.overview.clone() {
                     if guarded {
                         // A quiet link, not a button: Play stays the one primary action.
@@ -276,34 +285,27 @@ fn DetailsScreen(id: String) -> Element {
                         }
                     }
                 }
-                related::TagLinks { item: item.clone() }
-                if !facts.is_empty() {
-                    p { class: "lm-facts", "{facts.join(\" \u{00b7} \")}" }
-                }
-                if item.kind != ItemKind::Season { ratings::RatingsLine { item: item.clone() } }
-                if pointer && !links.is_empty() {
-                    div { class: "lm-links",
-                        for (name, url) in links.iter() {
-                            a { key: "{name}", class: "lm-link", href: "{url}", target: "_blank", rel: "noopener noreferrer", "{name}" }
-                        }
-                    }
-                }
                 if playable {
                     div { class: "lm-form-actions",
                         match resume {
                             Some(at) => rsx! {
-                                Button { id: "details-primary", group: crate::focus::ACTIONS.to_string(), primary: true,
+                                Button { id: "details-primary", group: crate::focus::ACTIONS.to_string(), primary: true, icon: Some(Icon::Play),
                                     label: t("details.resume").replace("{t}", &crate::screens::player::session::format_time(at as f64)),
                                     onactivate: move |_| queue.play_item(play_item.clone(), at) }
                                 Button { id: "details-from-start", group: crate::focus::ACTIONS.to_string(), label: t("details.from_start").to_string(),
                                     onactivate: move |_| queue.play_item(start_item.clone(), 0) }
                             },
                             None => rsx! {
-                                Button { id: "details-primary", group: crate::focus::ACTIONS.to_string(), primary: true, label: t("details.play").to_string(),
+                                Button { id: "details-primary", group: crate::focus::ACTIONS.to_string(), primary: true, icon: Some(Icon::Play), label: t("details.play").to_string(),
                                     onactivate: move |_| queue.play_item(play_item.clone(), 0) }
                             },
                         }
-                        Button { id: "details-watched", group: crate::focus::ACTIONS.to_string(), label: watched_label.clone(), onactivate: move |_| toggle_watched.call(()) }
+                        if touch {
+                            // A check, so the row fits a phone's width.
+                            IconButton { id: "details-watched", group: crate::focus::ACTIONS.to_string(), icon: Icon::Check, label: watched_label.clone(), pressed: played, onactivate: move |_| toggle_watched.call(()) }
+                        } else {
+                            Button { id: "details-watched", group: crate::focus::ACTIONS.to_string(), label: watched_label.clone(), onactivate: move |_| toggle_watched.call(()) }
+                        }
                         IconButton { id: "details-favorite", group: crate::focus::ACTIONS.to_string(), icon: if favorite { Icon::HeartFilled } else { Icon::Heart }, label: fav_label.clone(),
                             pressed: favorite, onactivate: move |_| toggle_favorite.call(()) }
                         requests::WatchButton { item: item.clone() }
@@ -311,9 +313,25 @@ fn DetailsScreen(id: String) -> Element {
                     }
                 } else if is_series {
                     div { class: "lm-form-actions",
-                        Button { id: "details-primary", group: crate::focus::ACTIONS.to_string(), label: t("details.episodes").to_string(), primary: true,
-                            onactivate: move |_| { focus.focus_first_in_group("seasons"); } }
-                        Button { id: "details-watched", group: crate::focus::ACTIONS.to_string(), label: watched_label.clone(), onactivate: move |_| toggle_watched.call(()) }
+                        // Once everything is watched there's no next one, and the
+                        // button leads to the list instead.
+                        Button { id: "details-primary", group: crate::focus::ACTIONS.to_string(), primary: true,
+                            icon: next_label.is_some().then_some(Icon::Play),
+                            label: next_label.clone().unwrap_or_else(|| t("details.episodes").to_string()),
+                            onactivate: move |_| match &next_episode {
+                                Some(e) => queue.play_item(e.clone(), e.user.resume_seconds.unwrap_or(0)),
+                                None => {
+                                    if !focus.focus_first_in_group("seasons") {
+                                        focus.focus_first_in_group("episodes");
+                                    }
+                                }
+                            } }
+                        if touch {
+                            // A check, so the row fits a phone's width.
+                            IconButton { id: "details-watched", group: crate::focus::ACTIONS.to_string(), icon: Icon::Check, label: watched_label.clone(), pressed: played, onactivate: move |_| toggle_watched.call(()) }
+                        } else {
+                            Button { id: "details-watched", group: crate::focus::ACTIONS.to_string(), label: watched_label.clone(), onactivate: move |_| toggle_watched.call(()) }
+                        }
                         IconButton { id: "details-favorite", group: crate::focus::ACTIONS.to_string(), icon: if favorite { Icon::HeartFilled } else { Icon::Heart }, label: fav_label.clone(),
                             pressed: favorite, onactivate: move |_| toggle_favorite.call(()) }
                         requests::WatchButton { item: item.clone() }
@@ -334,12 +352,16 @@ fn DetailsScreen(id: String) -> Element {
             }
         }
         if playable { bookmarks::Bookmarks { item: item.clone() } }
-        if is_series { SeasonsAndEpisodes { series: item.clone() } }
+        // Drawn once the next episode is known (or known not to exist): it
+        // decides which season opens.
+        if is_series && next.read().is_some() { SeasonsAndEpisodes { series: item.clone(), next: next.read().clone().flatten() } }
         if !item.people.is_empty() { Cast { item: item.clone(), hide_guests: guarded } }
         if playable { related::Scenes { item: item.clone() } }
         if matches!(item.kind, ItemKind::Movie | ItemKind::Series | ItemKind::Episode) { related::Extras { item: item.clone() } }
         related::MoreLikeThis { item: item.clone() }
+        about::About { item: item.clone() }
         if item.kind != ItemKind::Season { reviews::Reviews { item: item.clone() } }
+        // For admins, after everything meant for viewers.
         requests::ArrPanel { item: item.clone() }
     }
 }
@@ -376,21 +398,93 @@ fn Cast(item: MediaItem, #[props(default)] hide_guests: bool) -> Element {
     }
 }
 
+/// The title was deleted, or the link is from another server.
 #[component]
-fn SeasonsAndEpisodes(series: MediaItem) -> Element {
+fn NotFound() -> Element {
+    let nav = navigator();
+    rsx! {
+        EmptyState { icon: Icon::Film, problem: true, title: t("details.not_found").to_string(), text: t("details.not_found_text").to_string(),
+            Button { id: "details-primary", primary: true, label: t("common.back").to_string(), onactivate: move |_| crate::app::go_back() }
+            Button { id: "details-home", label: t("common.go_home").to_string(), onactivate: move |_| { nav.push(Route::Home {}); } }
+        }
+    }
+}
+
+/// "Play S1 E3", or "Resume S1 E3" for one stopped halfway.
+fn next_label(e: &MediaItem) -> String {
+    let started = e.user.resume_seconds.is_some_and(|s| s > 0) && !e.user.played;
+    let number = e.episode.as_ref().and_then(|x| x.season.zip(x.episode));
+    match number {
+        Some((s, n)) => t(if started {
+            "details.resume_episode"
+        } else {
+            "details.play_episode"
+        })
+        .replace("{e}", &format!("S{s} E{n}")),
+        None => t(if started {
+            "home.resume"
+        } else {
+            "details.play"
+        })
+        .to_string(),
+    }
+}
+
+/// What a card says under an episode's name in its own show's list: the
+/// number and how long it is, not the show's name again.
+fn episode_line(e: &MediaItem) -> String {
+    let number = e
+        .episode
+        .as_ref()
+        .and_then(|x| x.episode)
+        .map(|n| t("details.episode_n").replace("{n}", &n.to_string()));
+    let length = e.runtime_minutes.map(crate::time::runtime);
+    number
+        .into_iter()
+        .chain(length)
+        .collect::<Vec<_>>()
+        .join(" \u{00b7} ")
+}
+
+/// The seasons and the open season's episodes. `next` is the episode to watch
+/// next: its season is the one that opens, and going down to the episodes
+/// lands on it.
+#[component]
+fn SeasonsAndEpisodes(series: MediaItem, next: Option<MediaItem>) -> Element {
     let conn = use_connection();
     let sid = series.id.clone();
     let seasons = use_resource(move || {
         let sid = sid.clone();
         async move { conn.server()?.seasons(&sid).await.ok() }
     });
-    let mut selected = use_signal(|| None::<String>);
+    let focus = crate::focus::use_focus();
+    let next_season = next
+        .as_ref()
+        .and_then(|e| e.episode.as_ref())
+        .and_then(|e| e.season_id.clone());
+    // Back from an episode finds its season open again.
+    let mut selected = use_signal(|| focus.take_note());
     let list = seasons.read().clone().flatten().unwrap_or_default();
     if selected.peek().is_none()
-        && let Some(first) = list.first()
+        && let Some(open) = list
+            .iter()
+            .find(|s| Some(&s.id) == next_season.as_ref())
+            .or(list.first())
     {
-        selected.set(Some(first.id.clone()));
+        selected.set(Some(open.id.clone()));
     }
+    let next_card = next.as_ref().map(|e| format!("episodes-{}", e.id));
+    use_hook({
+        let focus = focus.clone();
+        move || {
+            // Not when Back is about to return to another episode.
+            if focus.return_target().is_none()
+                && let Some(card) = next_card
+            {
+                focus.remember("episodes", &card);
+            }
+        }
+    });
     let series_id = series.id.clone();
     let episodes = use_resource(move || {
         let series_id = series_id.clone();
@@ -400,27 +494,72 @@ fn SeasonsAndEpisodes(series: MediaItem) -> Element {
             conn.server()?.episodes(&series_id, &season).await.ok()
         }
     });
+    if list.is_empty() {
+        return rsx! {};
+    }
     rsx! {
-        div { class: "lm-seasons", role: "tablist",
-            for s in list.iter() {
-                {
-                    let id = s.id.clone();
-                    rsx! {
-                        Focusable { key: "{s.id}", id: format!("season-{}", s.id), group: "seasons".to_string(),
-                            class: "lm-nav-item", current: selected() == Some(s.id.clone()), role: "tab",
-                            onactivate: move |_| selected.set(Some(id.clone())),
-                            "{s.title}"
+        section { class: "lm-episodes", "aria-label": "{t(\"details.episodes\")}",
+            h2 { class: "lm-row-title", "{t(\"details.episodes\")}" }
+            // One season is no choice.
+            if list.len() > 1 {
+                div { class: "lm-seasons", role: "tablist",
+                    for s in list.iter() {
+                        {
+                            let id = s.id.clone();
+                            let focus = focus.clone();
+                            rsx! {
+                                Focusable { key: "{s.id}", id: format!("season-{}", s.id), group: "seasons".to_string(),
+                                    class: "lm-nav-item", current: selected() == Some(s.id.clone()), role: "tab",
+                                    onactivate: move |_| { focus.keep(&id); selected.set(Some(id.clone())); },
+                                    "{s.title}"
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-        if let Some(Some(eps)) = episodes.read().clone() {
-            Row { id: "episodes".to_string(), title: t("details.episodes").to_string(),
-                for e in eps {
-                    MediaCard { key: "{e.id}", item: e.clone(), style: CardStyle::Landscape, group: "episodes".to_string() }
+            if let Some(Some(eps)) = episodes.read().clone() {
+                Row { id: "episodes".to_string(), title: t("details.episodes").to_string(), untitled: true,
+                    for e in eps {
+                        MediaCard { key: "{e.id}", item: e.clone(), style: CardStyle::Landscape, group: "episodes".to_string(), sub_text: episode_line(&e) }
+                    }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumara_core::model::EpisodeInfo;
+
+    fn episode(season: Option<u32>, number: Option<u32>) -> MediaItem {
+        let mut e = crate::media::test_item("e", ItemKind::Episode);
+        e.episode = Some(EpisodeInfo {
+            series_id: "s".into(),
+            series_name: "Caminandes".into(),
+            season,
+            episode: number,
+            season_id: None,
+        });
+        e
+    }
+
+    #[test]
+    fn the_button_names_the_episode() {
+        let mut e = episode(Some(2), Some(5));
+        assert_eq!(next_label(&e), "Play S2 E5");
+        e.user.resume_seconds = Some(300);
+        assert_eq!(next_label(&e), "Resume S2 E5");
+        assert_eq!(next_label(&episode(None, Some(5))), "Play");
+    }
+
+    #[test]
+    fn an_episode_card_leaves_the_show_out() {
+        let mut e = episode(Some(1), Some(3));
+        assert_eq!(episode_line(&e), "Episode 3");
+        e.runtime_minutes = Some(48);
+        assert_eq!(episode_line(&e), "Episode 3 \u{00b7} 48 min");
     }
 }

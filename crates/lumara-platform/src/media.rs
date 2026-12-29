@@ -29,8 +29,11 @@ pub fn probe() -> ProbeReport {
 mod web {
     use js_sys::{Function, Reflect};
     use lumara_playback::caps::ProbeApi;
+    use lumara_playback::webos::WebOsTv;
     use lumara_playback::{ProbeReport, probe_queries};
     use wasm_bindgen::{JsCast, JsValue};
+
+    use crate::engine::EngineInfo;
 
     /// `MediaSource`, or `ManagedMediaSource` on iPhone (iOS 17.1+), which
     /// hls.js also supports.
@@ -52,6 +55,21 @@ mod web {
             .ok()
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
+    }
+
+    /// The TV's panel size from LG's system object: a JSON text with
+    /// `screenWidth` and `screenHeight` (3840 x 2160 on both a webOS 5 and a
+    /// webOS 26 4K set). Only an installed app gets it, not the browser.
+    fn webos_panel() -> Option<(u32, u32)> {
+        let info = crate::tv::webos_device_info()?;
+        let side = |name: &str| {
+            Reflect::get(&info, &JsValue::from_str(name))
+                .ok()
+                .and_then(|v| v.as_f64())
+                .filter(|v| (640.0..=16384.0).contains(v))
+                .map(|v| v as u32)
+        };
+        Some((side("screenWidth")?, side("screenHeight")?))
     }
 
     pub(super) fn probe() -> ProbeReport {
@@ -89,6 +107,19 @@ mod web {
         if let Ok(screen) = window.screen() {
             report.screen_width = (screen.width().unwrap_or(0) as f64 * dpr).round() as u32;
             report.screen_height = (screen.height().unwrap_or(0) as f64 * dpr).round() as u32;
+        }
+        let engine =
+            EngineInfo::from_user_agent(&window.navigator().user_agent().unwrap_or_default());
+        if engine.platform == lumara_core::Platform::WebOs {
+            report.webos = Some(WebOsTv {
+                chromium: engine.chromium_major,
+            });
+            // `screen` and the pixel ratio describe the 1080p layer web apps
+            // draw on, not the panel: a 2023 4K set answers 1920x1080 at
+            // ratio 1, and would only ever get 4K films shrunk by the server.
+            if let Some((w, h)) = webos_panel() {
+                (report.screen_width, report.screen_height) = (w, h);
+            }
         }
         report.hdr_display = window
             .match_media("(dynamic-range: high)")

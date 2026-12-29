@@ -104,8 +104,10 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("music.stop", "Stop music"),
     (
         "music.nothing_playing",
-        "Nothing is playing. Start an album or a song and it keeps playing while you browse.",
+        "Start an album or a song and it keeps playing while you browse.",
     ),
+    ("music.nothing_title", "Nothing is playing"),
+    ("music.browse", "Browse music"),
     ("music.album_link", "Open the album {name}"),
     (
         "music.seek",

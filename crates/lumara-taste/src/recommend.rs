@@ -20,11 +20,13 @@
 //! studio isn't a reason to suggest it. A title near the start of one row is
 //! moved down the next row (not removed, so small libraries keep their rows).
 
-use std::collections::HashSet;
+// Not HashSet: see `affinity`.
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use lumara_core::model::MediaItem;
 
-use crate::affinity::{Affinity, Facet, features, title_weights};
+use crate::affinity::{Affinity, Facet, Feature, features, title_weights};
 use crate::profile::{EventKind, Profile, Title, TitleKind};
 
 /// Most titles in one row.
@@ -170,7 +172,11 @@ pub struct Fit {
 /// `sqrt(count)` (the same split used when learning), then weighted by
 /// [`FACET_WEIGHTS`]. Disliked features pull the score below zero.
 pub fn score(aff: &Affinity, t: &Title) -> Fit {
-    let feats = features(t);
+    score_features(aff, &features(t))
+}
+
+/// [`score`] for features that are already worked out.
+fn score_features(aff: &Affinity, feats: &[Feature]) -> Fit {
     let mut fit = Fit {
         total: 0.0,
         core: 0.0,
@@ -206,8 +212,11 @@ pub fn score(aff: &Affinity, t: &Title) -> Fit {
 /// facets `a` has at all, so missing metadata on `a` doesn't count against.
 /// Titles sharing no genre, tag or person score 0, however close in decade.
 pub fn similarity(a: &Title, b: &Title) -> f64 {
-    let fa = features(a);
-    let fb = features(b);
+    similarity_of(&features(a), &features(b))
+}
+
+/// [`similarity`] for features that are already worked out.
+fn similarity_of(fa: &[Feature], fb: &[Feature]) -> f64 {
     let shares_core = fa
         .iter()
         .filter(|f| is_core(f.facet))
@@ -218,64 +227,87 @@ pub fn similarity(a: &Title, b: &Title) -> f64 {
     let mut num = 0.0;
     let mut den = 0.0;
     for (facet, weight) in FACET_WEIGHTS {
-        let ka: HashSet<&str> = fa
-            .iter()
-            .filter(|f| f.facet == facet)
-            .map(|f| f.key.as_str())
-            .collect();
+        let ka = keys(fa, facet);
         if ka.is_empty() {
             continue;
         }
         den += weight;
-        let kb: HashSet<&str> = fb
-            .iter()
-            .filter(|f| f.facet == facet)
-            .map(|f| f.key.as_str())
-            .collect();
+        let kb = keys(fb, facet);
         if kb.is_empty() {
             continue;
         }
-        let inter = ka.intersection(&kb).count() as f64;
+        let inter = ka.iter().filter(|k| kb.contains(k)).count() as f64;
         num += weight * inter / ((ka.len() * kb.len()) as f64).sqrt();
     }
     if den > 0.0 { num / den } else { 0.0 }
 }
 
-/// Genre overlap (Jaccard), used to keep rows varied.
-fn genre_overlap(a: &Title, b: &Title) -> f64 {
-    let ga: HashSet<String> = a.genres.iter().map(|g| g.to_lowercase()).collect();
-    let gb: HashSet<String> = b.genres.iter().map(|g| g.to_lowercase()).collect();
-    let union = ga.union(&gb).count();
+/// One facet's keys, each once (a person can be both director and actor). A
+/// title has a dozen at most, so looking through them beats building a set.
+fn keys(features: &[Feature], facet: Facet) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for f in features.iter().filter(|f| f.facet == facet) {
+        if !out.contains(&f.key.as_str()) {
+            out.push(&f.key);
+        }
+    }
+    out
+}
+
+/// Genre overlap (Jaccard) of two titles' features, used to keep rows varied.
+fn genre_overlap(a: &[Feature], b: &[Feature]) -> f64 {
+    let ga = keys(a, Facet::Genre);
+    let gb = keys(b, Facet::Genre);
+    let both = ga.iter().filter(|g| gb.contains(g)).count();
+    let union = ga.len() + gb.len() - both;
     if union == 0 {
         0.0
     } else {
-        ga.intersection(&gb).count() as f64 / union as f64
+        both as f64 / union as f64
     }
 }
 
 /// A candidate title with its library item's extra facts.
 struct Candidate {
     title: Title,
+    /// Its features, worked out once: every row compares them many times.
+    features: Vec<Feature>,
     /// Community rating 0 to 10, a small tie-breaker.
     rating: Option<f32>,
 }
 
-/// Films and shows worth suggesting: not watched, not in progress (Continue
-/// watching has those), and not something the person already knows.
-fn candidates(profile: &Profile, items: &[MediaItem]) -> Vec<Candidate> {
-    let mut seen = HashSet::new();
-    items
-        .iter()
-        .filter(|i| !i.user.played && i.user.progress_percent.unwrap_or(0.0) <= 0.0)
-        .filter(|i| !profile.knows(&i.id))
-        .filter(|i| seen.insert(i.id.clone()))
-        .filter_map(|i| {
-            Some(Candidate {
-                title: Title::from_item(i)?,
+/// The titles to choose from, with their features worked out.
+///
+/// It's filled as the library arrives, a few titles at a time, so a slow TV
+/// never has to prepare all of them in one go.
+#[derive(Default)]
+pub struct Candidates {
+    list: Vec<Candidate>,
+    ids: BTreeSet<String>,
+}
+
+impl Candidates {
+    /// Adds the films and shows worth suggesting: not watched, not in
+    /// progress (Continue watching has those), and each only once.
+    pub fn add(&mut self, items: &[MediaItem]) {
+        for i in items {
+            if i.user.played
+                || i.user.progress_percent.unwrap_or(0.0) > 0.0
+                || self.ids.contains(&i.id)
+            {
+                continue;
+            }
+            let Some(title) = Title::from_item(i) else {
+                continue;
+            };
+            self.ids.insert(i.id.clone());
+            self.list.push(Candidate {
+                features: features(&title),
+                title,
                 rating: i.community_rating,
-            })
-        })
-        .collect()
+            });
+        }
+    }
 }
 
 /// A small nudge (at most ±0.05) towards titles people rate well, so equal
@@ -290,24 +322,50 @@ fn rating_prior(rating: Option<f32>) -> f64 {
 /// subtracting [`DIVERSITY`] × its genre overlap with the closest title
 /// already taken (maximal marginal relevance, simplified).
 fn diversify(mut pool: Vec<(usize, Pick)>, cands: &[Candidate], n: usize) -> Vec<Pick> {
-    let mut out: Vec<(usize, Pick)> = Vec::new();
+    drop_hopeless(&mut pool, n);
+    take_varied(pool, cands, n)
+}
+
+/// Leaves out the titles that can't be among the `n` taken, whatever else is.
+///
+/// A title loses [`DIVERSITY`] at most. While fewer than `n` are taken, one of
+/// the `n` best is still there, so a title further than that below the last of
+/// them never wins. Comparing its genres with every pick would be wasted, and
+/// that comparing is the slowest part of a row on a 2020 TV.
+fn drop_hopeless(pool: &mut Vec<(usize, Pick)>, n: usize) {
+    if n == 0 || pool.len() <= n {
+        return;
+    }
+    let mut scores: Vec<f64> = pool.iter().map(|(_, p)| p.score).collect();
+    scores.sort_by(|a, b| b.total_cmp(a));
+    let floor = scores[n - 1] - DIVERSITY;
+    pool.retain(|(_, p)| p.score >= floor);
+}
+
+/// The picking itself, over whatever is in `pool`.
+fn take_varied(mut pool: Vec<(usize, Pick)>, cands: &[Candidate], n: usize) -> Vec<Pick> {
+    let mut out: Vec<Pick> = Vec::new();
+    // Each remaining title's overlap with the closest one taken so far. Only
+    // the newest pick can raise it, so no two titles are compared twice.
+    let mut closest = vec![0.0_f64; pool.len()];
     while out.len() < n && !pool.is_empty() {
         let mut best_i = 0;
         let mut best_v = f64::NEG_INFINITY;
-        for (i, (ci, p)) in pool.iter().enumerate() {
-            let overlap = out
-                .iter()
-                .map(|(oi, _)| genre_overlap(&cands[*ci].title, &cands[*oi].title))
-                .fold(0.0, f64::max);
+        for (i, ((_, p), overlap)) in pool.iter().zip(&closest).enumerate() {
             let v = p.score - DIVERSITY * overlap;
             if v > best_v {
                 best_v = v;
                 best_i = i;
             }
         }
-        out.push(pool.remove(best_i));
+        let (taken, pick) = pool.remove(best_i);
+        closest.remove(best_i);
+        out.push(pick);
+        for ((i, _), overlap) in pool.iter().zip(&mut closest) {
+            *overlap = overlap.max(genre_overlap(&cands[*i].features, &cands[taken].features));
+        }
     }
-    out.into_iter().map(|(_, p)| p).collect()
+    out
 }
 
 /// Sorts best first, ties by id so results are stable between runs.
@@ -325,7 +383,7 @@ fn head(picks: &[Pick]) -> impl Iterator<Item = String> + '_ {
 }
 
 /// [`REPEAT_PENALTY`] if an earlier row already shows this title up front.
-fn repeat(shown: &HashSet<String>, id: &str) -> f64 {
+fn repeat(shown: &BTreeSet<String>, id: &str) -> f64 {
     if shown.contains(id) {
         REPEAT_PENALTY
     } else {
@@ -333,48 +391,161 @@ fn repeat(shown: &HashSet<String>, id: &str) -> f64 {
     }
 }
 
-/// Builds every personalised row from the profile and a pool of library
-/// items, at time `now` (Unix seconds) and local `hour` (0 to 23).
+/// Builds every personalised row in one go. The app uses [`RowsBuilder`], which
+/// does the same in steps.
 pub fn rows(profile: &Profile, items: &[MediaItem], now: i64, hour: u8) -> Rows {
-    let cands = candidates(profile, items);
-    let mut rows = Rows::default();
-    if cands.is_empty() {
-        return rows;
-    }
-    let aff = Affinity::of(profile, now);
-    let taste: Vec<Fit> = cands.iter().map(|c| score(&aff, &c.title)).collect();
+    let mut candidates = Candidates::default();
+    candidates.add(items);
+    let mut b = RowsBuilder::new(profile.clone(), Rc::new(candidates), now, hour);
+    while b.step() {}
+    b.finish()
+}
 
-    // Recommended for you.
-    if aff.liked_titles >= MIN_LIKED {
+/// Builds the personalised rows from the profile and the candidates, at time
+/// `now` (Unix seconds) and local `hour` (0 to 23), one step at a time.
+///
+/// Scoring a whole library kept a 2020 TV busy for two seconds, with nothing
+/// drawn meanwhile. The caller rests between the steps instead.
+pub struct RowsBuilder {
+    profile: Profile,
+    candidates: Rc<Candidates>,
+    now: i64,
+    hour: u8,
+    /// The next step to take.
+    next: Step,
+    /// How many candidates have been scored.
+    scored: usize,
+    affinity: Affinity,
+    /// Titles the person already knows, which are never suggested.
+    known: BTreeSet<String>,
+    /// How well each candidate fits; `None` for the ones already known.
+    taste: Vec<Option<Fit>>,
+    /// Titles at the front of the rows made so far.
+    shown: BTreeSet<String>,
+    rows: Rows,
+}
+
+/// The steps of a [`RowsBuilder`], in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Learn,
+    Score,
+    ForYou,
+    Because,
+    Daypart,
+    Done,
+}
+
+/// Candidates scored in one step.
+const SCORE_AT_ONCE: usize = 50;
+
+impl RowsBuilder {
+    /// Starts on a set of rows. Nothing is worked out until [`Self::step`].
+    pub fn new(profile: Profile, candidates: Rc<Candidates>, now: i64, hour: u8) -> Self {
+        Self {
+            profile,
+            now,
+            hour,
+            next: if candidates.list.is_empty() {
+                Step::Done
+            } else {
+                Step::Learn
+            },
+            candidates,
+            scored: 0,
+            affinity: Affinity::default(),
+            known: BTreeSet::new(),
+            taste: Vec::new(),
+            shown: BTreeSet::new(),
+            rows: Rows::default(),
+        }
+    }
+
+    /// Does the next piece of work. `false` when everything is done.
+    pub fn step(&mut self) -> bool {
+        let candidates = self.candidates.clone();
+        let cands = &candidates.list;
+        self.next = match self.next {
+            Step::Learn => {
+                self.affinity = Affinity::of(&self.profile, self.now);
+                self.known = self.profile.known();
+                Step::Score
+            }
+            Step::Score => {
+                let to = (self.scored + SCORE_AT_ONCE).min(cands.len());
+                for c in &cands[self.scored..to] {
+                    let fit = (!self.known.contains(&c.title.id))
+                        .then(|| score_features(&self.affinity, &c.features));
+                    self.taste.push(fit);
+                }
+                self.scored = to;
+                if to < cands.len() {
+                    Step::Score
+                } else {
+                    Step::ForYou
+                }
+            }
+            Step::ForYou => {
+                self.for_you(cands);
+                Step::Because
+            }
+            Step::Because => {
+                let whole = title_weights(&self.profile, self.now, |_| true);
+                self.rows.because =
+                    because_row(&self.profile, cands, &self.taste, &whole, &self.shown);
+                if let Some(b) = &self.rows.because {
+                    self.shown.extend(head(&b.picks));
+                }
+                Step::Daypart
+            }
+            Step::Daypart => {
+                let whole = title_weights(&self.profile, self.now, |_| true);
+                self.rows.daypart = daypart_row(
+                    &self.profile,
+                    cands,
+                    &self.known,
+                    &whole,
+                    &self.shown,
+                    self.now,
+                    self.hour,
+                );
+                Step::Done
+            }
+            Step::Done => Step::Done,
+        };
+        self.next != Step::Done
+    }
+
+    /// The rows made so far: all of them once [`Self::step`] says `false`.
+    pub fn finish(self) -> Rows {
+        self.rows
+    }
+
+    /// Recommended for you.
+    fn for_you(&mut self, cands: &[Candidate]) {
+        if self.affinity.liked_titles < MIN_LIKED {
+            return;
+        }
         let mut pool: Vec<(usize, Pick)> = cands
             .iter()
+            .zip(&self.taste)
             .enumerate()
-            .filter(|(i, _)| taste[*i].core > MIN_SCORE)
-            .map(|(i, c)| {
-                (
+            .filter_map(|(i, (c, fit))| {
+                let fit = fit.as_ref().filter(|f| f.core > MIN_SCORE)?;
+                Some((
                     i,
                     Pick {
                         id: c.title.id.clone(),
-                        score: taste[i].total + rating_prior(c.rating),
-                        reason: taste[i].reason.clone(),
+                        score: fit.total + rating_prior(c.rating),
+                        reason: fit.reason.clone(),
                     },
-                )
+                ))
             })
             .collect();
         sort_picks(&mut pool);
-        rows.for_you = diversify(pool, &cands, ROW_SIZE);
+        self.rows.for_you = diversify(pool, cands, ROW_SIZE);
+        self.shown = head(&self.rows.for_you).collect();
     }
-    let mut shown: HashSet<String> = head(&rows.for_you).collect();
-
-    // Because you watched...
-    let whole = title_weights(profile, now, |_| true);
-    rows.because = because_row(profile, &cands, &taste, &whole, &shown);
-    if let Some(b) = &rows.because {
-        shown.extend(head(&b.picks));
-    }
-
-    rows.daypart = daypart_row(profile, &cands, &whole, &shown, now, hour);
-    rows
 }
 
 /// The "Because you watched" row. The seed is the most recent title the
@@ -384,9 +555,9 @@ pub fn rows(profile: &Profile, items: &[MediaItem], now: i64, hour: u8) -> Rows 
 fn because_row(
     profile: &Profile,
     cands: &[Candidate],
-    taste: &[Fit],
+    taste: &[Option<Fit>],
     whole: &std::collections::BTreeMap<String, f64>,
-    shown: &HashSet<String>,
+    shown: &BTreeSet<String>,
 ) -> Option<BecauseRow> {
     let mut seeds: Vec<&Title> = Vec::new();
     for e in profile.events.iter().rev() {
@@ -409,17 +580,19 @@ fn because_row(
         }
     }
     seeds.into_iter().find_map(|seed| {
+        let seed_features = features(seed);
         let mut pool: Vec<(usize, Pick)> = cands
             .iter()
             .enumerate()
             .filter_map(|(i, c)| {
-                let sim = similarity(seed, &c.title);
+                let fit = taste[i].as_ref()?;
+                let sim = similarity_of(&seed_features, &c.features);
                 (sim >= MIN_SIMILARITY).then(|| {
                     (
                         i,
                         Pick {
                             id: c.title.id.clone(),
-                            score: sim + 0.25 * taste[i].total + rating_prior(c.rating)
+                            score: sim + 0.25 * fit.total + rating_prior(c.rating)
                                 - repeat(shown, &c.title.id),
                             reason: None,
                         },
@@ -442,8 +615,9 @@ fn because_row(
 fn daypart_row(
     profile: &Profile,
     cands: &[Candidate],
+    known: &BTreeSet<String>,
     whole: &std::collections::BTreeMap<String, f64>,
-    shown: &HashSet<String>,
+    shown: &BTreeSet<String>,
     now: i64,
     hour: u8,
 ) -> Option<DaypartRow> {
@@ -475,8 +649,9 @@ fn daypart_row(
     let mut pool: Vec<(usize, Pick)> = cands
         .iter()
         .enumerate()
+        .filter(|(_, c)| !known.contains(&c.title.id))
         .filter_map(|(i, c)| {
-            let fit = score(&aff, &c.title);
+            let fit = score_features(&aff, &c.features);
             if fit.core <= MIN_SCORE {
                 return None;
             }
@@ -659,6 +834,99 @@ mod tests {
     }
 
     #[test]
+    fn candidates_can_arrive_in_parts() {
+        let p = drama_profile();
+        let films: Vec<MediaItem> = (0..40)
+            .map(|i| film(&format!("f{i}"), &[["Drama", "Horror"][i % 2]]))
+            .collect();
+        let mut c = Candidates::default();
+        // The second page repeats part of the first, as paging can.
+        c.add(&films[..25]);
+        c.add(&films[20..]);
+        let mut b = RowsBuilder::new(p.clone(), Rc::new(c), 1000, 20);
+        while b.step() {}
+        assert_eq!(b.finish(), rows(&p, &films, 1000, 20));
+    }
+
+    #[test]
+    fn titles_watched_after_the_candidates_arrived_are_left_out() {
+        let mut p = drama_profile();
+        let films = [film("a", &["Drama"]), film("b", &["Drama"])];
+        let mut c = Candidates::default();
+        c.add(&films);
+        watch(&mut p, &films[0], EventKind::Finished, 500, 20);
+        let mut b = RowsBuilder::new(p, Rc::new(c), 1000, 20);
+        while b.step() {}
+        let ids: Vec<_> = b.finish().for_you.into_iter().map(|x| x.id).collect();
+        assert_eq!(ids, ["b"]);
+    }
+
+    /// The simple form of [`diversify`], which compares everything each round.
+    fn diversify_simply(mut pool: Vec<(usize, Pick)>, cands: &[Candidate], n: usize) -> Vec<Pick> {
+        let mut out: Vec<(usize, Pick)> = Vec::new();
+        while out.len() < n && !pool.is_empty() {
+            let mut best = (0, f64::NEG_INFINITY);
+            for (i, (c, p)) in pool.iter().enumerate() {
+                let overlap = out
+                    .iter()
+                    .map(|(o, _)| genre_overlap(&cands[*c].features, &cands[*o].features))
+                    .fold(0.0, f64::max);
+                let v = p.score - DIVERSITY * overlap;
+                if v > best.1 {
+                    best = (i, v);
+                }
+            }
+            out.push(pool.remove(best.0));
+        }
+        out.into_iter().map(|(_, p)| p).collect()
+    }
+
+    #[test]
+    fn the_quick_reordering_gives_the_same_row() {
+        const GENRES: [&str; 6] = ["Drama", "Crime", "Comedy", "Horror", "Family", "Western"];
+        let cands: Vec<Candidate> = (0..90usize)
+            .map(|i| {
+                let genres = [GENRES[i % 6], GENRES[(i / 6) % 6], GENRES[(i * 7 / 5) % 6]];
+                let title = crate::profile::tests::title(
+                    &format!("t{i}"),
+                    TitleKind::Film,
+                    &genres[..1 + i % 3],
+                );
+                Candidate {
+                    features: features(&title),
+                    title,
+                    rating: None,
+                }
+            })
+            .collect();
+        // Close scores leave nothing out; far apart ones drop most titles early.
+        let pool = |spread: f64| -> Vec<(usize, Pick)> {
+            (0..cands.len())
+                .map(|i| {
+                    let pick = Pick {
+                        id: cands[i].title.id.clone(),
+                        score: spread * ((i * 37) % 23) as f64 / 23.0,
+                        reason: None,
+                    };
+                    (i, pick)
+                })
+                .collect()
+        };
+        for spread in [0.0, 0.3, 1.0, 2.5, 8.0] {
+            for n in [0, 1, 5, ROW_SIZE, 89, 200] {
+                assert_eq!(
+                    diversify(pool(spread), &cands, n),
+                    diversify_simply(pool(spread), &cands, n),
+                    "spread {spread}, {n} titles"
+                );
+            }
+        }
+        let mut far = pool(8.0);
+        drop_hopeless(&mut far, 5);
+        assert!(far.len() < 20, "{} left", far.len());
+    }
+
+    #[test]
     fn people_and_tags_count() {
         let mut p = Profile::default();
         let mut liked = film("w1", &["Thriller"]);
@@ -803,7 +1071,7 @@ mod tests {
             .map(|i| film(&format!("d{i:02}"), &["Drama"]))
             .collect();
         let r = rows(&p, &pool, 600, 20);
-        let head: HashSet<&str> = ids(&r.for_you).into_iter().take(DEDUP_HEAD).collect();
+        let head: BTreeSet<&str> = ids(&r.for_you).into_iter().take(DEDUP_HEAD).collect();
         let because = r
             .because
             .as_ref()

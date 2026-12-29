@@ -4,6 +4,10 @@
   `cargo xtask web-tv`. The app loads as one classic script (see boot.js).
 
   Content-Security-Policy notes:
+  - file: next to 'self': LG gives a packaged app the origin
+    file://<app id>-webos while its files load from plain file://, so 'self'
+    alone refuses our own script and the app stays blank (seen on a 2020 LG,
+    webOS 5.6, Chromium 68). It only adds files on the device, never a host.
   - script-src: only our own bundled script. 'unsafe-eval' is required because
     TV engines older than Chromium 95 treat WebAssembly compilation as eval
     ('wasm-unsafe-eval' didn't exist yet); newer engines use 'wasm-unsafe-eval'.
@@ -11,14 +15,20 @@
   - connect-src / img-src / media-src allow any host because each user's
     Jellyfin/Emby server address is only known at runtime. The Rust HTTP
     client enforces the real allowlist (only servers the user added).
+  - worker-src blob:: hls.js and libpgs start their worker from a blob made of
+    text in our own packaged script. Packaged pages can't start one from a file.
   - style-src 'unsafe-inline': the design tokens are injected as inline styles.
 -->
 <html lang="en">
     <head>
         <meta charset="UTF-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src *; img-src * data: blob:; media-src * blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' file: 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' file: 'unsafe-inline'; connect-src *; img-src * data: blob:; media-src * blob:; font-src 'self' file:; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="referrer" content="no-referrer">
+        <!-- Tells the app its files are in this package (lumara-platform packaged.rs). -->
+        <meta name="lumara-shell" content="packaged">
+        <!-- Filled in by `cargo xtask package <os>`; shown in Settings > About. -->
+        <meta name="lumara-version" content="">
         <title>Lumara</title>
         <!--
           #lm-boot: start-up splash, same as ../index.html (see the notes

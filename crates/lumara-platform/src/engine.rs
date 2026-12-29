@@ -57,6 +57,14 @@ impl EngineInfo {
     pub fn is_legacy(&self) -> bool {
         self.chromium_major.is_some_and(|v| v < 74)
     }
+
+    /// `true` when `<img loading="lazy">` works, so the browser itself leaves
+    /// pictures that are far off screen for later. It arrived in Chromium 77
+    /// (<https://chromestatus.com/feature/5645767347798016>); older engines
+    /// ignore the attribute and fetch every picture at once.
+    pub fn has_lazy_images(&self) -> bool {
+        self.chromium_major.is_none_or(|v| v >= 77)
+    }
 }
 
 /// Extracts the Chromium major version from `Chrome/NN.` in the user-agent.
@@ -109,7 +117,9 @@ mod tests {
         assert_eq!(e.platform, Platform::WebOs);
         assert_eq!(e.chromium_major, Some(68));
         assert!(e.is_legacy());
-        assert!(!EngineInfo::from_user_agent(WEBOS_23).is_legacy());
+        assert!(!e.has_lazy_images());
+        let newer = EngineInfo::from_user_agent(WEBOS_23);
+        assert!(!newer.is_legacy() && newer.has_lazy_images());
     }
 
     #[test]

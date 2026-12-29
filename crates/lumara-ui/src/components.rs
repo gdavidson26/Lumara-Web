@@ -48,8 +48,27 @@ impl CardStyle {
 /// a side with more to show) and scroll it by most of its width: a mouse
 /// wheel only scrolls rows sideways with Shift held, which nobody knows.
 #[component]
-pub fn Row(id: String, title: String, children: Element) -> Element {
-    let pointer = crate::state::use_app().form() == crate::form::FormFactor::Desktop;
+pub fn Row(
+    id: String,
+    title: String,
+    children: Element,
+    /// Leaves the heading out where the page has drawn one already; `title`
+    /// still names the row for screen readers.
+    #[props(default)]
+    untitled: bool,
+) -> Element {
+    let app = crate::state::use_app();
+    // A Magic Remote points too, but can't scroll sideways.
+    let pointer = match app.form() {
+        crate::form::FormFactor::Desktop => true,
+        crate::form::FormFactor::Tv => {
+            app.caps
+                .read()
+                .has(lumara_core::settings::Capability::PointerRemote)
+                && app.flag("tv.pointer_rows", true)
+        }
+        crate::form::FormFactor::Touch => false,
+    };
     crate::focus::use_focus_line(&id);
     let mut track = use_signal(|| None::<Rc<MountedData>>);
     // Whether there is more to scroll to on the left and on the right.
@@ -88,14 +107,25 @@ pub fn Row(id: String, title: String, children: Element) -> Element {
         });
     };
     let (left, right) = more();
+    // The arrows only show under a pointer. A TV mostly has none, and measuring
+    // makes the browser lay the page out at once: 200 ms while Home opened on a
+    // 2020 LG, with the cards still coming in.
+    let mouse_first = app.form() == crate::form::FormFactor::Desktop;
+    let mut pointed = use_signal(|| false);
+    let follow = move || {
+        if mouse_first || *pointed.peek() {
+            measure();
+        }
+    };
     rsx! {
         section { class: "lm-row", "aria-label": "{title}",
-            onmouseenter: move |_| measure(),
-            h2 { class: "lm-row-title", "{title}" }
+            onmouseenter: move |_| { pointed.set(true); follow(); },
+            onmouseleave: move |_| pointed.set(false),
+            if !untitled { h2 { class: "lm-row-title", "{title}" } }
             div { class: "lm-row-body",
                 div { class: "lm-row-track", role: "list",
-                    onmounted: move |e: MountedEvent| { track.set(Some(e.data())); measure(); },
-                    onscroll: move |_| measure(),
+                    onmounted: move |e: MountedEvent| { track.set(Some(e.data())); follow(); },
+                    onscroll: move |_| follow(),
                     {children}
                 }
                 if pointer && left {
@@ -120,7 +150,23 @@ pub fn Row(id: String, title: String, children: Element) -> Element {
 /// A loading/placeholder card. Real media cards (artwork, title, progress)
 /// arrive with the Jellyfin adapter in Phase 2 and reuse the same shell.
 #[component]
-pub fn PlaceholderCard(id: String, group: String, style: CardStyle) -> Element {
+pub fn PlaceholderCard(
+    id: String,
+    group: String,
+    style: CardStyle,
+    /// Only a picture of a card, which the remote skips: a sixth of the work,
+    /// for places that are held for a moment.
+    #[props(default)]
+    plain: bool,
+) -> Element {
+    if plain {
+        return rsx! {
+            div { class: "lm-card {style.class()}", "aria-hidden": "true",
+                div { class: "lm-card-art lm-skeleton" }
+                div { class: "lm-card-label lm-skeleton" }
+            }
+        };
+    }
     rsx! {
         Focusable {
             id: "{id}",
@@ -130,6 +176,28 @@ pub fn PlaceholderCard(id: String, group: String, style: CardStyle) -> Element {
             label: t("home.row.placeholder").to_string(),
             div { class: "lm-card-art lm-skeleton" }
             div { class: "lm-card-label lm-skeleton" }
+        }
+    }
+}
+
+/// A page or list with nothing in it, or that couldn't be loaded: says which,
+/// what to do about it, and offers the way on as buttons (`children`).
+#[component]
+pub fn EmptyState(
+    icon: Icon,
+    title: String,
+    #[props(default)] text: Option<String>,
+    /// Something went wrong (read out at once by screen readers).
+    #[props(default)]
+    problem: bool,
+    #[props(default)] children: Element,
+) -> Element {
+    rsx! {
+        div { class: "lm-empty-state", role: if problem { "alert" } else { "status" },
+            span { class: "lm-empty-icon", "aria-hidden": "true", IconView { icon } }
+            h2 { "{title}" }
+            if let Some(line) = text { p { "{line}" } }
+            div { class: "lm-form-actions", {children} }
         }
     }
 }
@@ -204,6 +272,10 @@ pub fn Button(
 /// whatever opened it. `initial` is the element to focus first. A dialog
 /// with several steps passes `onback`, so the Back key steps back a level
 /// while the scrim and the close button still close it outright.
+///
+/// With `under` (a focus id) it opens as a menu right below that element
+/// instead of in the middle, without a heading and with the page still in
+/// view. Phones show the usual sheet from the bottom.
 #[component]
 pub fn Dialog(
     scope: String,
@@ -212,9 +284,23 @@ pub fn Dialog(
     #[props(default)] onback: Option<EventHandler<()>>,
     #[props(default)] initial: Option<String>,
     #[props(default)] wide: bool,
+    #[props(default)] under: Option<String>,
     children: Element,
 ) -> Element {
     let focus = crate::focus::use_focus();
+    let under = under.filter(|_| crate::state::use_app().form() != crate::form::FormFactor::Touch);
+    let menu = under.is_some();
+    // Where the menu goes, once measured; it's kept out of sight until then.
+    let mut spot = use_signal(|| None::<(f64, f64)>);
+    let place_focus = focus.clone();
+    use_hook(move || {
+        if let Some(id) = under {
+            spawn(async move {
+                let at = place_focus.place_of(&id).await;
+                spot.set(Some(at.map_or((0.0, 0.0), |r| (r.x, r.y + r.h))));
+            });
+        }
+    });
     let (open_focus, open_scope) = (focus.clone(), scope.clone());
     use_hook(move || {
         open_focus.push_modal(&open_scope);
@@ -236,13 +322,14 @@ pub fn Dialog(
     });
     let (close_focus, close_scope) = (focus.clone(), scope.clone());
     use_drop(move || close_focus.pop_modal(&close_scope));
-    let class = if wide {
-        "lm-dialog lm-dialog-wide lm-glass"
-    } else {
-        "lm-dialog lm-glass"
+    let class = match (menu, wide) {
+        (true, _) => "lm-dialog lm-dialog-under lm-glass",
+        (false, true) => "lm-dialog lm-dialog-wide lm-glass",
+        (false, false) => "lm-dialog lm-glass",
     };
+    let place = spot().map(|(x, y)| format!("left: {x:.1}px; top: {y:.1}px;"));
     rsx! {
-        div { class: "lm-dialog-layer",
+        div { class: if menu { "lm-dialog-layer lm-dialog-layer-under" } else { "lm-dialog-layer" },
             onkeydown: move |evt: KeyboardEvent| {
                 let key = evt.key().to_string();
                 // Backspace deletes text inside fields rather than closing.
@@ -261,14 +348,15 @@ pub fn Dialog(
                 }
             },
             div { class: "lm-dialog-scrim", onclick: move |_| onclose.call(()) }
-            div { class: "{class}", role: "dialog", "aria-modal": "true", "aria-label": "{title}",
-                div { class: "lm-dialog-head",
+            div { class: "{class}", role: if menu { "menu" } else { "dialog" }, "aria-modal": "true", "aria-label": "{title}",
+                style: place, "data-placed": if menu && spot().is_none() { "false" } else { "true" },
+                if !menu { div { class: "lm-dialog-head",
                     h2 { class: "lm-dialog-title", "{title}" }
                     Focusable { id: format!("{scope}-close"), group: format!("{scope}-head"), class: "lm-chip-remove",
                         label: t("dialog.close").to_string(), onactivate: move |_| onclose.call(()),
                         IconView { icon: Icon::Close }
                     }
-                }
+                } }
                 {children}
             }
         }
@@ -319,10 +407,15 @@ pub fn DialogAction(
     #[props(default)] detail: Option<String>,
     #[props(default)] checked: bool,
     #[props(default)] danger: bool,
+    /// Puts the detail beside the label instead of under it.
+    #[props(default)]
+    inline: bool,
     onactivate: EventHandler<()>,
 ) -> Element {
     let class = if danger {
         "lm-dialog-action lm-dialog-danger"
+    } else if inline {
+        "lm-dialog-action lm-dialog-action-inline"
     } else {
         "lm-dialog-action"
     };

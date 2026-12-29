@@ -33,6 +33,21 @@ pub async fn with_timeout<F: std::future::Future>(d: Duration, f: F) -> Option<F
     .await
 }
 
+/// When the key or button being handled was pressed, in milliseconds. Only for
+/// comparing with another such time. A busy TV hands over presses late and
+/// several at once, so the clock says little about how far apart they were.
+pub fn pressed_at() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(at) = web_sys::window()
+        .and_then(|w| js_sys::Reflect::get(&w, &"event".into()).ok())
+        .and_then(|e| js_sys::Reflect::get(&e, &"timeStamp".into()).ok())
+        .and_then(|t| t.as_f64())
+    {
+        return at;
+    }
+    now_ms()
+}
+
 /// Milliseconds since the Unix epoch, with sub-second precision on the web
 /// (connection health timing).
 pub fn now_ms() -> f64 {
@@ -448,6 +463,15 @@ pub fn month_long(m: u32) -> &'static str {
         .get(m.wrapping_sub(1) as usize)
         .copied()
         .unwrap_or("")
+}
+
+/// A title's length: "48 min", "2h 5m", "2h".
+pub fn runtime(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
 }
 
 #[cfg(test)]

@@ -18,8 +18,9 @@
 mod art;
 pub mod devlog;
 mod fixtures;
+mod playback;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -66,14 +67,30 @@ impl MockState {
     }
 
     fn user_for(&self, headers: &HeaderMap) -> Option<(String, String)> {
-        let auth = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-        let token = auth.split("Token=\"").nth(1)?.split('"').next()?;
+        let token = self.token_of(headers)?;
         self.inner
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .tokens
-            .get(token)
+            .get(&token)
             .cloned()
+    }
+
+    /// The request's token, if it's one this server handed out.
+    fn token_of(&self, headers: &HeaderMap) -> Option<String> {
+        let auth = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+        let token = auth.split("Token=\"").nth(1)?.split('"').next()?;
+        self.knows_token(token).then(|| token.to_string())
+    }
+
+    /// Whether this server handed out `token` (media addresses carry it in
+    /// the query instead of a header).
+    fn knows_token(&self, token: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .tokens
+            .contains_key(token)
     }
 
     fn issue(&self, user_id: &str, user_name: &str) -> Value {
@@ -104,6 +121,7 @@ pub fn router(options: MockOptions) -> Router {
     Router::new()
         .route("/System/Info/Public", get(public_info))
         .route("/Users/AuthenticateByName", post(auth_by_name))
+        .route("/Users/Public", get(public_users))
         .route("/QuickConnect/Enabled", get(|| async { Json(true) }))
         .route("/QuickConnect/Initiate", post(qc_initiate))
         .route("/QuickConnect/Connect", get(qc_connect))
@@ -115,10 +133,14 @@ pub fn router(options: MockOptions) -> Router {
         .route("/Shows/NextUp", get(next_up))
         .route("/Items/Latest", get(latest))
         .route("/Items", get(items))
+        .route("/Items/Filters", get(filters))
+        .route("/Genres", get(genres))
+        .route("/Years", get(years))
         .route("/Items/{id}", get(item))
         .route("/Shows/{id}/Seasons", get(seasons))
         .route("/Shows/{id}/Episodes", get(episodes))
         .route("/Items/{id}/Images/{kind}", get(image))
+        .merge(playback::routes())
         // The dev web build runs on another port, so allow cross-origin calls.
         .layer(CorsLayer::very_permissive())
         .with_state(state)
@@ -147,6 +169,16 @@ struct AuthBody {
     username: String,
     #[serde(default)]
     pw: String,
+}
+
+/// The people shown on the sign-in screen. Like Jellyfin 12, it says everyone
+/// has a password; only trying shows that "kids" doesn't.
+async fn public_users(State(s): State<MockState>) -> Json<Value> {
+    delay(&s).await;
+    Json(json!([
+        { "Id": "user-demo", "Name": "demo", "HasPassword": true },
+        { "Id": "user-kids", "Name": "kids", "HasPassword": true },
+    ]))
 }
 
 async fn auth_by_name(State(s): State<MockState>, Json(b): Json<AuthBody>) -> Response {
@@ -280,6 +312,9 @@ fn dto(s: &MockState, f: &Fixture) -> Value {
     if let (Some(series_id), Some(obj)) = (&f.series_id, v.as_object_mut()) {
         let series = s.items.iter().find(|x| &x.id == series_id);
         obj.insert("SeriesId".into(), json!(series_id));
+        if let Some(season) = &f.season_id {
+            obj.insert("SeasonId".into(), json!(season));
+        }
         obj.insert("SeriesName".into(), json!(series.map(|x| x.name.clone())));
         obj.insert(
             "SeriesPrimaryImageTag".into(),
@@ -394,20 +429,33 @@ async fn resume(State(s): State<MockState>, headers: HeaderMap) -> Response {
     page(&s, list, 0, 50).into_response()
 }
 
-async fn next_up(State(s): State<MockState>, headers: HeaderMap) -> Response {
+/// What `/Shows/NextUp` is asked about.
+#[derive(serde::Deserialize)]
+struct NextUpQuery {
+    #[serde(rename = "seriesId")]
+    series_id: Option<String>,
+}
+
+async fn next_up(
+    State(s): State<MockState>,
+    headers: HeaderMap,
+    Query(q): Query<NextUpQuery>,
+) -> Response {
     delay(&s).await;
     if s.user_for(&headers).is_none() {
         return unauthorized();
     }
-    // First unplayed episode of each series that has a played episode.
+    // First unplayed episode of each series that has a played episode; for one
+    // series, also when none was played yet, as Jellyfin does.
     let mut out = Vec::new();
-    for series in s.items.iter().filter(|f| f.kind == "Series") {
+    let wanted = |f: &&Fixture| q.series_id.as_ref().is_none_or(|id| *id == f.id);
+    for series in s.items.iter().filter(|f| f.kind == "Series").filter(wanted) {
         let eps: Vec<&Fixture> = s
             .items
             .iter()
             .filter(|f| f.kind == "Episode" && f.series_id.as_deref() == Some(&series.id))
             .collect();
-        if eps.iter().any(|e| e.played)
+        if (q.series_id.is_some() || eps.iter().any(|e| e.played))
             && let Some(next) = eps.iter().find(|e| !e.played)
         {
             out.push(*next);
@@ -541,6 +589,48 @@ async fn seasons(
         .filter(|f| f.kind == "Season" && f.series_id.as_deref() == Some(&id))
         .collect();
     page(&s, list, 0, 100).into_response()
+}
+
+/// The genres and years films and shows can be filtered by.
+async fn genres(State(s): State<MockState>, headers: HeaderMap) -> Response {
+    let names: BTreeSet<_> = s.items.iter().flat_map(|f| f.genres.clone()).collect();
+    named_list(&s, &headers, names.into_iter().map(|n| n.to_string())).await
+}
+
+async fn years(State(s): State<MockState>, headers: HeaderMap) -> Response {
+    let years: BTreeSet<_> = s.items.iter().filter_map(|f| f.year).collect();
+    named_list(&s, &headers, years.into_iter().map(|y| y.to_string())).await
+}
+
+async fn named_list(
+    s: &MockState,
+    headers: &HeaderMap,
+    names: impl Iterator<Item = String>,
+) -> Response {
+    let items: Vec<_> = names.map(|n| json!({ "Name": n })).collect();
+    delay(s).await;
+    if s.user_for(headers).is_none() {
+        return unauthorized();
+    }
+    Json(json!({ "Items": items })).into_response()
+}
+
+async fn filters(
+    State(s): State<MockState>,
+    headers: HeaderMap,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    delay(&s).await;
+    if s.user_for(&headers).is_none() {
+        return unauthorized();
+    }
+    // Like Jellyfin 12.4: nothing without a library.
+    if !q.keys().any(|k| k.eq_ignore_ascii_case("parentId")) {
+        return Json(json!({ "Genres": [], "Years": [] })).into_response();
+    }
+    let genres: BTreeSet<&str> = s.items.iter().flat_map(|f| f.genres.clone()).collect();
+    let years: BTreeSet<_> = s.items.iter().filter_map(|f| f.year).collect();
+    Json(json!({ "Genres": genres, "Years": years })).into_response()
 }
 
 async fn episodes(

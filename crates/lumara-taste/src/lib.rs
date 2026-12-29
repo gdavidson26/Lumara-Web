@@ -28,4 +28,6 @@ pub mod recommend;
 
 pub use affinity::{Affinity, Facet};
 pub use profile::{Event, EventKind, HistoryEntry, Profile, Title, TitleKind, classify_play};
-pub use recommend::{BecauseRow, Daypart, DaypartRow, Pick, Reason, Rows, rows};
+pub use recommend::{
+    BecauseRow, Candidates, Daypart, DaypartRow, Pick, ROW_SIZE, Reason, Rows, RowsBuilder, rows,
+};

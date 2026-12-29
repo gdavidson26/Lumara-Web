@@ -104,7 +104,7 @@ fn IssueRow(issue: IssueInfo, onopen: EventHandler<IssueInfo>) -> Element {
         .first()
         .map(|c| c.message.clone())
         .unwrap_or_default();
-    let who = t("requests.by").replace("{who}", &issue.created_by);
+    let who = t("requests.issue.by").replace("{who}", &issue.created_by);
     let when = crate::time::local_when(&issue.created);
     let i = issue.clone();
     rsx! {
@@ -189,7 +189,7 @@ fn IssueDialog(issue: IssueInfo, onclose: EventHandler<()>) -> Element {
         t(&format!("requests.issue.type.{}", known_kind(&issue.kind)))
     );
     rsx! {
-        Dialog { scope: "issue".to_string(), title: heading, wide: true, onclose: move |_| onclose.call(()),
+        Dialog { scope: "issue".to_string(), title: heading, wide: true, initial: "issue-reply".to_string(), onclose: move |_| onclose.call(()),
             div { class: "lm-dialog-body",
                 ul { class: "lm-comments",
                     for (n, c) in issue.comments.iter().enumerate() {

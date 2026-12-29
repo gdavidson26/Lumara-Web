@@ -154,6 +154,8 @@ pub fn SignInAgain() -> Element {
                     version: String::new(),
                     product: String::new(),
                 },
+                profiles: Vec::new(),
+                look: Default::default(),
             }));
         }
     });

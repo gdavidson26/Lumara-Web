@@ -13,6 +13,8 @@
 //! - Picture-in-picture is a platform call (`Video::toggle_pip`) behind its
 //!   own shortcut and button; nothing here.
 
+use lumara_core::Platform;
+
 /// How long a press must last before it counts as a hold.
 pub const HOLD_MS: f64 = 450.0;
 
@@ -48,6 +50,13 @@ pub fn frame_step(now: f64, forward: bool, fps: Option<f64>, duration: f64) -> f
     let step = frame_seconds(fps);
     let next = if forward { now + step } else { now - step };
     next.clamp(0.0, duration.max(0.0))
+}
+
+/// Whether this device plays at speeds other than normal. LG says its player
+/// doesn't, so nothing there offers it:
+/// <https://webostv.developer.lge.com/develop/specifications/streaming-protocol-drm>
+pub fn has_speeds(platform: Platform) -> bool {
+    platform != Platform::WebOs
 }
 
 /// What a held key or press should do now.
@@ -113,6 +122,12 @@ impl Hold {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lg_tvs_only_play_at_normal_speed() {
+        assert!(!has_speeds(Platform::WebOs));
+        assert!(has_speeds(Platform::Desktop) && has_speeds(Platform::AndroidMobile));
+    }
 
     #[test]
     fn shift_digits_jump_by_tenths() {

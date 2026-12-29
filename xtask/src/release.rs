@@ -20,8 +20,10 @@
 //!
 //! Shared highlights stay in `platforms/_shared/UNRELEASED.md` after a
 //! release because every platform ships them; a platform's release takes the
-//! ones not already in its own changelog, so each line reaches each platform
-//! exactly once.
+//! ones that arrived since its last one, so each line reaches each platform
+//! exactly once. A platform's *first* release takes none: to someone who never
+//! had the app, a year of shared changes and fixes says nothing. Its own
+//! `UNRELEASED.md` introduces the app instead.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -86,7 +88,7 @@ const PLATFORMS: [Platform; 6] = [
         unreleased: "platforms/webos/UNRELEASED.md",
         changelog: "platforms/webos/CHANGELOG.md",
         shared: true,
-        built_in: Some("Phase 9"),
+        built_in: None,
     },
     Platform {
         id: "tizen",
@@ -186,14 +188,27 @@ pub fn parse_unreleased(text: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
+/// In a platform's `UNRELEASED.md`, below its first heading: the notes there are
+/// the whole story, so no shared highlights are added. For a release after a lot
+/// of shared work, where a hundred lines (some about other platforms) would tell
+/// people nothing. Later releases leave those lines out too: they came with this
+/// one, listed or not.
+const COMPLETE: &str = "<!-- complete -->";
+
+/// Whether nothing has been released from this changelog yet.
+fn is_first_release(changelog: &str) -> bool {
+    changelog.contains("_No releases yet._")
+}
+
 /// The changelog entry for a release: the platform's highlights, then shared
-/// ones not already in its changelog. None when there's nothing to release.
+/// ones, both without the lines already `known` (its changelog and the shared
+/// notes its last release came with). None when there's nothing to release.
 pub fn build_entry(
     version: &str,
     date: &str,
     own: &str,
     shared: Option<&str>,
-    changelog: &str,
+    known: &str,
 ) -> Option<String> {
     let own = parse_unreleased(own);
     let shared = shared.map(parse_unreleased).unwrap_or_default();
@@ -205,7 +220,7 @@ pub fn build_entry(
                 continue;
             }
             for item in items {
-                if !changelog.contains(item.as_str()) && !lines.contains(item) {
+                if !known.contains(item.as_str()) && !lines.contains(item) {
                     lines.push(item.clone());
                 }
             }
@@ -220,7 +235,7 @@ pub fn build_entry(
 /// Inserts `entry` above the newest release (or in place of "_No releases yet._").
 pub fn prepend(changelog: &str, entry: &str) -> String {
     let entry = entry.trim_end();
-    if changelog.contains("_No releases yet._") {
+    if is_first_release(changelog) {
         return changelog.replacen("_No releases yet._", entry, 1);
     }
     match changelog.find("\n## ") {
@@ -366,13 +381,22 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
 
     let date = crate::package::timestamp()[..10].to_string();
     let own = read(root, p.unreleased)?;
-    let shared = if p.shared {
+    let changelog = read(root, p.changelog)?;
+    let first = is_first_release(&changelog);
+    let shared = if p.shared && !first && !own.contains(COMPLETE) {
         Some(read(root, SHARED_UNRELEASED)?)
     } else {
         None
     };
-    let changelog = read(root, p.changelog)?;
-    let entry = build_entry(version, &date, &own, shared.as_deref(), &changelog)
+    // What the last release came with, listed or not.
+    let last = current_version(root, p)?.unwrap_or_default();
+    let had = git(
+        root,
+        &["show", &format!("{}-v{last}:{SHARED_UNRELEASED}", p.id)],
+    )
+    .unwrap_or_default();
+    let known = format!("{changelog}\n{had}");
+    let entry = build_entry(version, &date, &own, shared.as_deref(), &known)
         .ok_or_else(|| format!("nothing to release: {} has no new highlights", p.unreleased))?;
 
     println!("{} {version} ({tag})\n\n{entry}\n", p.title);
@@ -462,6 +486,27 @@ mod tests {
     const LOG: &str = "# Changelog: Lumara Web\n\nIntro.\n\n## 0.1.0 (2026-01-01)\n\n### Fixes\n\n- **Old:** already released.\n";
 
     #[test]
+    fn shared_lines_an_earlier_release_came_with_stay_out() {
+        let had = "- **S:** shared.\n";
+        let entry = build_entry(
+            "0.2.0",
+            "2026-02-01",
+            OWN,
+            Some(SHARED),
+            &format!("{LOG}\n{had}"),
+        )
+        .unwrap();
+        assert!(!entry.contains("shared."), "{entry}");
+        assert!(entry.contains("- **A:** one."), "its own line still counts");
+    }
+
+    #[test]
+    fn a_changelog_knows_its_first_release() {
+        assert!(is_first_release("# Changelog\n\n_No releases yet._\n"));
+        assert!(!is_first_release(LOG));
+    }
+
+    #[test]
     fn versions_and_tags() {
         assert!(valid_version("1.2.3"));
         assert!(valid_version("0.1.0-beta.1"));
@@ -475,6 +520,13 @@ mod tests {
         assert_eq!(parse_tag("web-v0.1.0-rc.1"), Some(("web", "0.1.0-rc.1")));
         assert_eq!(parse_tag("web-latest"), None);
         assert!(is_prerelease("0.9.0") && is_prerelease("1.0.0-rc.1") && !is_prerelease("1.0.0"));
+    }
+
+    #[test]
+    fn a_complete_list_of_notes_is_read_and_cleared() {
+        let own = format!("# Unreleased\n\n## Features\n\n{COMPLETE}\n\n- **A:** one.\n");
+        assert_eq!(parse_unreleased(&own)[0].1, ["- **A:** one."]);
+        assert!(!reset_unreleased(&own).contains(COMPLETE));
     }
 
     #[test]

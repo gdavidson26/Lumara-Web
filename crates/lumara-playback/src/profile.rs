@@ -19,31 +19,29 @@ use lumara_core::playback::{
 use crate::caps::{AudioCodec, Container, DeviceCapabilities, VideoCodec, VideoSupport};
 
 /// The viewer's playback choices that shape the profile.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlaybackPrefs {
     /// Bitrate cap in bits per second (`None` = no cap beyond the default).
     pub max_bitrate: Option<u64>,
     /// Refuse to convert video; fail with an explanation instead.
     pub never_transcode_video: bool,
     /// Most audio channels to receive (2 = stereo, 6 = 5.1, 8 = 7.1).
-    pub max_audio_channels: u32,
+    /// `None` = automatic: [`AUTO_CHANNELS`], or what the device is known to
+    /// take for a codec.
+    pub max_audio_channels: Option<u32>,
     /// On a screen that can't show HDR, have the server convert HDR to SDR
     /// instead of letting the device adapt it. Off by default: browsers and
     /// TVs tone-map HDR themselves, and server tone-mapping is a full video
     /// conversion that many home servers can't do in real time.
     pub server_tone_mapping: bool,
+    /// Ask for converted video in TS segments (`true`) or fMP4 (`false`). Some
+    /// TVs play one of the two better than the other. `None` = whichever suits
+    /// the device ([`DeviceCapabilities::prefers_ts`]).
+    pub ts_segments: Option<bool>,
 }
 
-impl Default for PlaybackPrefs {
-    fn default() -> Self {
-        PlaybackPrefs {
-            max_bitrate: None,
-            never_transcode_video: false,
-            max_audio_channels: 6,
-            server_tone_mapping: false,
-        }
-    }
-}
+/// The automatic channel limit: 5.1.
+pub const AUTO_CHANNELS: u32 = 6;
 
 /// Subtitle formats the app can draw itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -69,7 +67,10 @@ fn container_codecs(c: Container) -> (&'static [VideoCodec], &'static [AudioCode
         ),
         Container::Webm => (&[V::Vp8, V::Vp9, V::Av1], &[A::Opus, A::Vorbis]),
         Container::Mkv => (&V::ALL, &A::ALL),
-        Container::Ts => (&[V::H264, V::Hevc], &[A::Aac, A::Mp3, A::Ac3, A::Eac3]),
+        Container::Ts => (
+            &[V::H264, V::Hevc, V::Mpeg2],
+            &[A::Aac, A::Mp3, A::Ac3, A::Eac3, A::Mp2],
+        ),
     }
 }
 
@@ -128,7 +129,7 @@ fn direct_play(caps: &DeviceCapabilities) -> Vec<DirectPlayProfile> {
         let a: Vec<_> = audio
             .iter()
             .copied()
-            .filter(|c| caps.direct_audio.contains(c))
+            .filter(|c| caps.film_audio(*c))
             .collect();
         if v.is_empty() {
             continue;
@@ -170,6 +171,7 @@ fn transcoding(caps: &DeviceCapabilities, prefs: &PlaybackPrefs) -> Vec<Transcod
     if !caps.can_play_hls() {
         return Vec::new();
     }
+    let ts = prefs.ts_segments.unwrap_or(caps.prefers_ts);
     // H.264 first: when the server has to encode, it uses the first codec it
     // can produce, and H.264 is the cheapest for the server and safest for the
     // player. HEVC/AV1 are listed so their streams can be copied (remuxed)
@@ -177,6 +179,8 @@ fn transcoding(caps: &DeviceCapabilities, prefs: &PlaybackPrefs) -> Vec<Transcod
     let video: Vec<_> = [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1]
         .into_iter()
         .filter(|c| caps.hls_video.iter().any(|v| v.codec == *c))
+        // TS has no place for AV1; it gets a profile of its own below.
+        .filter(|c| !(ts && *c == VideoCodec::Av1))
         .collect();
     // AAC first for the same reason; the others can be copied as-is.
     let audio: Vec<_> = [
@@ -189,12 +193,17 @@ fn transcoding(caps: &DeviceCapabilities, prefs: &PlaybackPrefs) -> Vec<Transcod
     ]
     .into_iter()
     .filter(|c| caps.hls_audio.contains(c))
+    // Nor for these two in a way players agree on.
+    .filter(|c| !(ts && matches!(c, AudioCodec::Opus | AudioCodec::Flac)))
     .collect();
-    let channels = prefs.max_audio_channels.to_string();
-    vec![
+    let channels = prefs.max_audio_channels.unwrap_or(AUTO_CHANNELS);
+    let channels = channels
+        .min(caps.converted_channels.unwrap_or(u32::MAX))
+        .to_string();
+    let mut profiles = vec![
         TranscodingProfile {
-            // fMP4 segments: what hls.js feeds to MSE, and what carries HEVC.
-            container: "mp4".into(),
+            // fMP4 segments: what hls.js feeds to MSE, and what carries AV1.
+            container: if ts { "ts" } else { "mp4" }.into(),
             kind: ProfileKind::Video,
             video_codec: names(video, VideoCodec::server_name),
             audio_codec: names(audio.clone(), AudioCodec::server_name),
@@ -219,7 +228,19 @@ fn transcoding(caps: &DeviceCapabilities, prefs: &PlaybackPrefs) -> Vec<Transcod
             min_segments: 0,
             break_on_non_key_frames: false,
         },
-    ]
+    ];
+    // An AV1 film that only needs its sound converted keeps its picture this
+    // way. Offered nothing but TS, the server would re-encode the video. It
+    // picks the profile whose codecs fit the file, the first one if several do.
+    if ts && caps.hls_video.iter().any(|v| v.codec == VideoCodec::Av1) {
+        let av1 = TranscodingProfile {
+            container: "mp4".into(),
+            video_codec: VideoCodec::Av1.server_name().into(),
+            ..profiles[0].clone()
+        };
+        profiles.insert(1, av1);
+    }
+    profiles
 }
 
 fn cond(condition: &str, property: &str, value: impl Into<String>) -> ProfileCondition {
@@ -235,14 +256,15 @@ fn cond(condition: &str, property: &str, value: impl Into<String>) -> ProfileCon
 /// Range types the player accepts for a codec that decodes up to
 /// `max_bit_depth`. Dolby Vision files with an SDR/HDR10/HLG base layer play
 /// as that base layer in browsers; pure DV (profile 5) needs a DV decoder,
-/// which no desktop browser exposes.
+/// which no desktop browser exposes but some TVs have. Jellyfin's names:
+/// <https://github.com/jellyfin/jellyfin/blob/v12.4/Jellyfin.Data/Enums/VideoRangeType.cs>.
 ///
 /// HDR is accepted when the screen shows HDR, or when the codec decodes
 /// 10-bit and the viewer hasn't asked the server to tone-map: the device then
 /// adapts HDR to the SDR screen itself (Chrome, Edge and Safari all do).
-fn range_types(caps: &DeviceCapabilities, prefs: &PlaybackPrefs, max_bit_depth: u8) -> String {
+fn range_types(caps: &DeviceCapabilities, prefs: &PlaybackPrefs, video: VideoSupport) -> String {
     let mut ranges = vec!["SDR", "DOVIWithSDR"];
-    let device_adapts = !prefs.server_tone_mapping && max_bit_depth >= 10;
+    let device_adapts = !prefs.server_tone_mapping && video.max_bit_depth >= 10;
     if !caps.hdr.is_empty() || device_adapts {
         ranges.extend([
             "HDR10",
@@ -252,6 +274,14 @@ fn range_types(caps: &DeviceCapabilities, prefs: &PlaybackPrefs, max_bit_depth: 
             "DOVIWithHDR10Plus",
             "DOVIWithHLG",
         ]);
+        // Dolby Vision copies are HEVC; the AV1 kind (profile 10) is rare and
+        // a TV answers for it separately.
+        if video.codec == VideoCodec::Hevc && caps.ignores_dolby_layer {
+            ranges.extend(["DOVIWithEL", "DOVIWithELHDR10Plus", "DOVIInvalid"]);
+        }
+    }
+    if video.codec == VideoCodec::Hevc && !caps.dolby_vision.is_empty() {
+        ranges.push(DOLBY_VISION_ONLY);
     }
     ranges.join("|")
 }
@@ -277,11 +307,7 @@ fn codec_limits(caps: &DeviceCapabilities, prefs: &PlaybackPrefs) -> Vec<CodecPr
                 ),
                 cond("LessThanEqual", "Width", caps.max_width.to_string()),
                 cond("LessThanEqual", "Height", caps.max_height.to_string()),
-                cond(
-                    "EqualsAny",
-                    "VideoRangeType",
-                    range_types(caps, prefs, v.max_bit_depth),
-                ),
+                cond("EqualsAny", "VideoRangeType", range_types(caps, prefs, *v)),
             ];
             if v.codec == VideoCodec::H264 {
                 // High 10 and 4:4:4 profiles don't decode in browsers.
@@ -293,20 +319,62 @@ fn codec_limits(caps: &DeviceCapabilities, prefs: &PlaybackPrefs) -> Vec<CodecPr
             }
             CodecProfile {
                 kind: "Video".into(),
+                container: None,
                 codec: v.codec.server_name().into(),
                 conditions,
             }
         })
         .collect();
-    out.push(CodecProfile {
+    out.extend(dolby_vision_containers(caps));
+    out.extend(channel_rules(caps, prefs));
+    out
+}
+
+/// Jellyfin's name for Dolby Vision without another picture in the file.
+const DOLBY_VISION_ONLY: &str = "DOVI";
+
+/// Keeps files with only Dolby Vision away from containers the device can't
+/// show it from. The server applies every rule that fits, so this one narrows
+/// the codec's own; it repackages such a file without converting the picture.
+fn dolby_vision_containers(caps: &DeviceCapabilities) -> Option<CodecProfile> {
+    let without: Vec<_> = caps
+        .containers
+        .iter()
+        .copied()
+        .filter(|c| !caps.dolby_vision.contains(c))
+        .collect();
+    (!caps.dolby_vision.is_empty() && !without.is_empty()).then(|| CodecProfile {
+        kind: "Video".into(),
+        container: Some(names(without, Container::server_names)),
+        codec: VideoCodec::Hevc.server_name().into(),
+        conditions: vec![cond("NotEquals", "VideoRangeType", DOLBY_VISION_ONLY)],
+    })
+}
+
+/// How many channels a film's sound may have and still play as it is. The
+/// server applies every rule that names a codec, so codecs with a limit of
+/// their own are left out of the general one.
+fn channel_rules(caps: &DeviceCapabilities, prefs: &PlaybackPrefs) -> Vec<CodecProfile> {
+    let rule = |codec: String, most: u32| CodecProfile {
         kind: "VideoAudio".into(),
-        codec: String::new(),
-        conditions: vec![cond(
-            "LessThanEqual",
-            "AudioChannels",
-            prefs.max_audio_channels.to_string(),
-        )],
-    });
+        container: None,
+        codec,
+        conditions: vec![cond("LessThanEqual", "AudioChannels", most.to_string())],
+    };
+    let general = prefs.max_audio_channels.unwrap_or(AUTO_CHANNELS);
+    if caps.channel_limits.is_empty() {
+        // No codec named: applies to all.
+        return vec![rule(String::new(), general)];
+    }
+    let others = AudioCodec::ALL
+        .into_iter()
+        .filter(|c| caps.channel_limit(*c).is_none());
+    let mut out = vec![rule(names(others, AudioCodec::server_name), general)];
+    out.extend(caps.channel_limits.iter().map(|(codec, most)| {
+        // A limit the viewer chose still holds.
+        let most = prefs.max_audio_channels.map_or(*most, |p| p.min(*most));
+        rule(codec.server_name().into(), most)
+    }));
     out
 }
 
@@ -417,7 +485,7 @@ mod tests {
         let p = build_profile(
             &chrome(),
             &PlaybackPrefs {
-                max_audio_channels: 2,
+                max_audio_channels: Some(2),
                 ..Default::default()
             },
             SubtitleRenderers::default(),

@@ -14,8 +14,8 @@
 //!
 //! Packaged TV apps (loaded from `file://`) are left alone: webOS and Tizen
 //! deliver their remote's Back as a key press already, and webOS also walks
-//! the history API on Back, which would step back twice. Their platform
-//! phases decide how Back exits the app.
+//! the history API on Back, which would step back twice. How Back leaves the
+//! app there is in [`crate::lifecycle`].
 
 /// Installs the bridge. `root_selector` finds the element that receives the
 /// Back key when nothing inside the app has focus (e.g. `.lm-player,

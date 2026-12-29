@@ -55,6 +55,26 @@ pub struct HttpRequest {
     pub headers: Vec<(String, String)>,
     /// Optional JSON body.
     pub body: Option<String>,
+    /// What the answer may arrive without (see [`Trim`]).
+    pub trim: &'static [Trim],
+}
+
+/// A part of a JSON answer the caller won't read.
+///
+/// Reading JSON is slow on older TVs, where Lumara runs as translated
+/// JavaScript, while the browser's own reader is fast. The web transport uses
+/// that to take these parts out first. It's only a hint: other transports
+/// ignore it, so callers must cope with the full answer. Never use it for a
+/// document that is saved back to the server.
+///
+/// Paths are field names joined with dots; lists on the way are walked
+/// through (`"Items.People.Role"` is the role of everyone in every item).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trim {
+    /// Leave this field out.
+    Drop(&'static str),
+    /// Keep only the first few entries of this list.
+    First(&'static str, usize),
 }
 
 impl HttpRequest {
@@ -65,6 +85,7 @@ impl HttpRequest {
             url,
             headers: Vec::new(),
             body: None,
+            trim: &[],
         }
     }
 
@@ -75,7 +96,14 @@ impl HttpRequest {
             url,
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: Some(body),
+            trim: &[],
         }
+    }
+
+    /// Says which parts of the answer won't be read.
+    pub fn trimmed(mut self, trim: &'static [Trim]) -> Self {
+        self.trim = trim;
+        self
     }
 
     /// Adds a header.

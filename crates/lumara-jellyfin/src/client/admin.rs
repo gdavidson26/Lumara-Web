@@ -9,6 +9,7 @@ use lumara_core::admin::{
     ActivityEntry, ActivityPage, LiveSession, NowPlaying, PlayMethod, Severity,
 };
 use lumara_core::http::{HttpRequest, Transport};
+use lumara_core::playback::Conversion;
 use lumara_core::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +76,37 @@ struct PlayStateDto {
 struct TranscodingDto {
     #[serde(default)]
     transcode_reasons: Vec<String>,
+    #[serde(default)]
+    is_video_direct: bool,
+    #[serde(default)]
+    is_audio_direct: bool,
+    #[serde(default)]
+    video_codec: Option<String>,
+    #[serde(default)]
+    audio_codec: Option<String>,
+    #[serde(default)]
+    bitrate: Option<u64>,
+    #[serde(default)]
+    audio_channels: Option<u32>,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+}
+
+impl From<TranscodingDto> for Conversion {
+    fn from(d: TranscodingDto) -> Self {
+        Self {
+            video_copied: d.is_video_direct,
+            audio_copied: d.is_audio_direct,
+            video_codec: d.video_codec.map(|c| c.to_ascii_lowercase()),
+            audio_codec: d.audio_codec.map(|c| c.to_ascii_lowercase()),
+            bitrate: d.bitrate,
+            audio_channels: d.audio_channels,
+            width: d.width,
+            height: d.height,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -132,6 +164,17 @@ impl<T: Transport> JellyfinClient<T> {
                 .then_with(|| a.user_name.cmp(&b.user_name))
         });
         Ok(out)
+    }
+
+    /// This device's own session, which every user may read.
+    pub(super) async fn conversion_impl(&self) -> CoreResult<Option<Conversion>> {
+        let own: Vec<SessionDto> = self
+            .get("/Sessions", &[("deviceId", self.device_id())])
+            .await?;
+        Ok(own
+            .into_iter()
+            .find_map(|s| s.transcoding_info)
+            .map(Conversion::from))
     }
 
     pub(super) async fn activity_impl(&self, start: u32, limit: u32) -> CoreResult<ActivityPage> {
@@ -245,6 +288,23 @@ fn activity(d: ActivityDto) -> ActivityEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_what_is_converted_and_to_what() {
+        // From Jellyfin 12.4, converting only the sound of a film.
+        let d: TranscodingDto = serde_json::from_value(serde_json::json!({
+            "AudioCodec": "aac", "VideoCodec": "hevc", "Container": "ts",
+            "IsVideoDirect": true, "IsAudioDirect": false, "Bitrate": 4_390_000,
+            "Width": 1280, "Height": 720, "AudioChannels": 6,
+            "HardwareAccelerationType": "none",
+            "TranscodeReasons": ["AudioCodecNotSupported", "DirectPlayError"]
+        }))
+        .unwrap();
+        let c = Conversion::from(d);
+        assert!(c.video_copied && !c.audio_copied);
+        assert_eq!(c.audio_codec.as_deref(), Some("aac"));
+        assert_eq!((c.audio_channels, c.width), (Some(6), Some(1280)));
+    }
 
     #[test]
     fn maps_a_converting_session() {

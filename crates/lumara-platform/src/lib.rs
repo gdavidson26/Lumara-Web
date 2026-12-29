@@ -19,7 +19,9 @@
 //! - [`perf`]: device signals and frame timing for the motion tiers.
 //! - [`media`]: runs the playback capability probe (what the browser can decode).
 //! - [`keys`]: keeps keys working when focus falls back to the page body.
+//! - [`lifecycle`]: being hidden and shown again on a TV, and leaving the app.
 //! - [`hosted`]: Lumara Web served by the Companion plugin (server known up front).
+//! - [`packaged`]: running from inside a TV package (relative files, classic scripts).
 //! - [`local_db`]: device-only documents in IndexedDB (the taste profile).
 //! - [`boot`]: the start-up splash drawn by the HTML shell.
 //!
@@ -32,17 +34,24 @@ pub mod clipboard;
 pub mod device;
 pub mod engine;
 pub mod fonts;
+pub mod glide;
 pub mod history;
 pub mod hosted;
 pub mod keys;
+pub mod launch;
+pub mod lifecycle;
 pub mod local_db;
 pub mod locale;
 pub mod media;
 pub mod net;
+pub mod packaged;
 pub mod perf;
+pub mod pictures;
 pub mod player;
+pub mod reveal;
 pub mod socket;
 pub mod storage;
+pub mod tv;
 pub mod vault;
 
 use lumara_core::Platform;

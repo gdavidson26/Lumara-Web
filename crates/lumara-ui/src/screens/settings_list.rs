@@ -1,7 +1,7 @@
-//! Settings editor for ordered list settings (the Home rows).
+//! Settings editor for ordered list settings (the Home rows, the top bar).
 //!
 //! Three ways to change the list, all writing the same `SettingValue::List`:
-//! - **Remote / keyboard:** Left/Right shows or hides a row; OK picks a row
+//! - **Remote / keyboard:** Right shows or hides a row; OK picks a row
 //!   up, Up/Down moves it, OK drops it.
 //! - **Mouse / touch:** drag a shown row by its handle (≡). The row follows
 //!   the pointer and the others slide aside; releasing drops it there. The
@@ -16,7 +16,8 @@ use lumara_core::settings::{self, SettingKind, SettingValue};
 
 use crate::drag::{DragCatcher, Point};
 use crate::focus::{Focusable, use_focus};
-use crate::i18n::{row_label, t};
+use crate::i18n::{list_label, t};
+use crate::screens::settings::Held;
 use crate::state::use_app;
 
 /// A drag in progress.
@@ -88,12 +89,28 @@ fn moved(mut list: Vec<String>, from: usize, to: usize) -> Vec<String> {
     list
 }
 
+/// The items of the ordered list `id` that show, in order. One that can't be
+/// hidden is there even if the saved list lacks it.
+pub(crate) fn shown_items(state: &crate::state::AppState, id: &str) -> Vec<String> {
+    let mut shown = state
+        .resolve(id)
+        .and_then(|r| r.value.as_list().map(<[String]>::to_vec))
+        .unwrap_or_default();
+    for item in settings::always_shown(id) {
+        if !shown.iter().any(|s| s == item) {
+            shown.push(item.to_string());
+        }
+    }
+    shown
+}
+
 /// The editor for an ordered list setting.
 #[component]
 pub fn ListEditor(id: &'static str) -> Element {
     let mut state = use_app();
     let focus = use_focus();
-    let mut moving = use_signal(|| None::<String>);
+    // The focus id of the row that's picked up (Back puts it down, see Settings).
+    let mut moving = use_context::<Held>().0;
     let mut drag = use_signal(|| None::<Drag>);
     // Each row's element, to measure where rows are when a drag starts.
     let mut slots = use_signal(std::collections::HashMap::<String, std::rc::Rc<MountedData>>::new);
@@ -103,10 +120,8 @@ pub fn ListEditor(id: &'static str) -> Element {
     let SettingKind::OrderedList(allowed) = def.kind else {
         return rsx! {};
     };
-    let shown: Vec<String> = state
-        .resolve(id)
-        .and_then(|r| r.value.as_list().map(<[String]>::to_vec))
-        .unwrap_or_default();
+    let fixed = settings::always_shown(id);
+    let shown = shown_items(&state, id);
     let hidden: Vec<String> = allowed
         .iter()
         .filter(|a| !shown.iter().any(|s| s == *a))
@@ -121,10 +136,15 @@ pub fn ListEditor(id: &'static str) -> Element {
     let active = drag();
     let dragging_now = active.is_some();
 
-    // Shows or hides a row (Left/Right, or a click on its status).
+    // Shows or hides a row (Left or Right once it's picked up, or a click on
+    // its status).
     let toggle = {
         let shown = shown.clone();
         Callback::new(move |row: String| {
+            // Some can only be moved, see `always_shown`.
+            if fixed.contains(&row.as_str()) {
+                return;
+            }
             let mut list = shown.clone();
             match list.iter().position(|r| *r == row) {
                 Some(p) => {
@@ -179,10 +199,12 @@ pub fn ListEditor(id: &'static str) -> Element {
     };
 
     let touch = state.form() == crate::form::FormFactor::Touch;
+    let tv = state.form() == crate::form::FormFactor::Tv;
     rsx! {
         div { class: "lm-setting", role: "group", "aria-label": "{t(def.label_key)}",
             div { class: "lm-setting-label", "{t(def.label_key)}" }
-            div { class: "lm-setting-help", "{t(def.help_key)} {t(\"settings.list.move_hint\")}" }
+            // A TV explains it in the pane at the right.
+            if !tv { div { class: "lm-setting-help", "{t(def.help_key)} {t(\"settings.list.move_hint\")}" } }
         }
         div { class: if dragging_now { "lm-list lm-list-dragging" } else { "lm-list" },
             for (index, (row, is_shown)) in items.into_iter().enumerate() {
@@ -191,17 +213,20 @@ pub fn ListEditor(id: &'static str) -> Element {
                     let row_key = row.clone();
                     let row_mount = row.clone();
                     let row_toggle = row.clone();
-                    let shown_ok = shown.clone();
                     let shown_key = shown.clone();
                     let focus = focus.clone();
-                    let is_moving = moving().as_deref() == Some(row.as_str());
+                    let is_moving = moving().as_deref() == Some(format!("list-{row}").as_str());
+                    let movable_only = fixed.contains(&row.as_str());
                     let dragged = active.as_ref().is_some_and(|d| d.from == index && is_shown);
                     let dy = match &active {
                         Some(d) if is_shown => d.offset(index),
                         _ => 0.0,
                     };
-                    let status = if is_moving || dragged {
+                    // A picked-up row shows what left and right change.
+                    let status = if dragged || (is_moving && movable_only) {
                         t("settings.list.moving")
+                    } else if movable_only {
+                        t("settings.list.always")
                     } else if is_shown {
                         t("settings.list.shown")
                     } else {
@@ -217,40 +242,41 @@ pub fn ListEditor(id: &'static str) -> Element {
                                 id: "list-{row}",
                                 group: "settings-rows".to_string(),
                                 class: "lm-setting lm-list-item",
-                                label: row_label(&row).to_string(),
+                                label: list_label(id, &row).to_string(),
                                 onactivate: move |_| {
-                                    // Only shown rows have a position to move.
-                                    if !shown_ok.contains(&row_ok) {
-                                        return;
-                                    }
-                                    let now = moving();
-                                    moving.set(if now.as_deref() == Some(row_ok.as_str()) { None } else { Some(row_ok.clone()) });
+                                    moving.set((!is_moving).then(|| format!("list-{row_ok}")));
                                 },
+                                // Like a slider: the arrows change nothing until
+                                // OK has picked the row up.
                                 onkey: move |key: String| {
+                                    if !is_moving {
+                                        return false;
+                                    }
                                     let mut list = shown_key.clone();
                                     let pos = list.iter().position(|r| *r == row_key);
-                                    match (key.as_str(), moving().is_some(), pos) {
-                                        ("ArrowUp" | "ArrowDown", true, Some(p)) => {
-                                            let target = if key == "ArrowUp" { p.checked_sub(1) } else { (p + 1 < list.len()).then_some(p + 1) };
-                                            if let Some(t2) = target {
-                                                list.swap(p, t2);
-                                                state.set(id, SettingValue::List(list));
-                                                // Reordering moves the DOM node, which drops focus; put it back.
-                                                let f = focus.clone();
-                                                let rid = format!("list-{row_key}");
-                                                spawn(async move {
-                                                    crate::time::sleep(std::time::Duration::from_millis(16)).await;
-                                                    f.focus(&rid);
-                                                });
-                                            }
-                                            true
+                                    match (key.as_str(), pos) {
+                                        ("ArrowUp", Some(p)) if p > 0 => {
+                                            list.swap(p, p - 1);
+                                            state.set(id, SettingValue::List(list));
                                         }
-                                        ("ArrowLeft" | "ArrowRight", false, _) => {
-                                            toggle.call(row_key.clone());
-                                            true
+                                        ("ArrowDown", Some(p)) if p + 1 < list.len() => {
+                                            list.swap(p, p + 1);
+                                            state.set(id, SettingValue::List(list));
                                         }
-                                        _ => false,
+                                        ("ArrowLeft" | "ArrowRight", _) => toggle.call(row_key.clone()),
+                                        // At an end, or hidden: it has nowhere to go.
+                                        ("ArrowUp" | "ArrowDown", _) => return true,
+                                        _ => return false,
                                     }
+                                    // The row's element may have moved, which
+                                    // drops focus; put it back.
+                                    let f = focus.clone();
+                                    let rid = format!("list-{row_key}");
+                                    spawn(async move {
+                                        crate::time::sleep(std::time::Duration::from_millis(16)).await;
+                                        f.focus(&rid);
+                                    });
+                                    true
                                 },
                                 div { class: "lm-setting-line",
                                     span { class: "lm-setting-label",
@@ -272,12 +298,11 @@ pub fn ListEditor(id: &'static str) -> Element {
                                         } else {
                                             span { class: "lm-list-handle", "aria-hidden": "true", "≡" }
                                         }
-                                        "{row_label(&row)}"
+                                        "{list_label(id, &row)}"
                                     }
                                     // Phones: a switch to tap (on = shown); the word stays
-                                    // for screen readers. Elsewhere the word, which TV
-                                    // remotes change with Left/Right.
-                                    if touch && !is_moving && !dragged {
+                                    // for screen readers. Elsewhere the word.
+                                    if touch && !is_moving && !dragged && !movable_only {
                                         span {
                                             class: "lm-setting-value lm-list-toggle lm-list-switch",
                                             onclick: move |e: MouseEvent| {
@@ -289,7 +314,8 @@ pub fn ListEditor(id: &'static str) -> Element {
                                         }
                                     } else {
                                         span {
-                                            class: "lm-setting-value lm-chevrons lm-list-toggle",
+                                            class: if movable_only { "lm-setting-value lm-list-toggle lm-list-always" } else { "lm-setting-value lm-list-toggle" },
+                                            "data-held": if is_moving && !movable_only { "true" },
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 toggle.call(row_toggle.clone());

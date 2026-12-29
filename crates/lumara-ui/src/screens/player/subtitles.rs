@@ -197,20 +197,43 @@ impl SubtitleStyle {
             position: app.choice("playback.subtitle_position", "standard"),
         }
     }
+
+    /// The same with what the viewer set apart for HDR pictures, where white
+    /// is far brighter than a TV shows it otherwise.
+    pub fn over_hdr(mut self, app: &crate::state::AppState) -> Self {
+        let own = |id: &str| Some(app.choice(id, "same")).filter(|c| c != "same");
+        if let Some(color) = own("playback.subtitle_hdr_color") {
+            self.color = color;
+        }
+        if let Some(background) = own("playback.subtitle_hdr_background") {
+            self.background = background;
+        }
+        self
+    }
 }
 
 /// The subtitle layer over the video. `raised` says the controls are
 /// showing; `bar_h` is their measured height in pixels.
+///
+/// `second` is another language, smaller: above the first, or at the top of
+/// the screen (`second_top`).
 #[component]
 pub fn SubtitleOverlay(
     cues: ReadSignal<Vec<Cue>>,
+    second: ReadSignal<Vec<Cue>>,
+    second_top: bool,
     position: ReadSignal<f64>,
+    /// Seconds to show them later (negative = earlier).
+    delay: ReadSignal<f64>,
     style: SubtitleStyle,
     raised: bool,
     bar_h: f64,
 ) -> Element {
     let cues = cues.read();
-    let showing = active(&cues, position());
+    let at = position() - delay();
+    let showing = active(&cues, at);
+    let second = second.read();
+    let other = active(&second, at);
     let share = bottom_share(&style.position);
     let lift = raised && needs_raise(share, viewport_height(), bar_h.max(128.0));
     rsx! {
@@ -223,13 +246,35 @@ pub fn SubtitleOverlay(
             "data-color": "{style.color}",
             "data-raised": if lift { "true" } else { "false" },
             "aria-live": "off",
-            for (i, cue) in showing.iter().enumerate() {
-                div { key: "{cue.start}-{i}", class: "lm-sub-cue",
-                    for (j, line) in cue.lines.iter().enumerate() {
-                        div { key: "{j}", class: "lm-sub-line",
-                            for (k, (text, italic)) in line.iter().enumerate() {
-                                span { key: "{k}", class: if *italic { "lm-sub-i" } else { "" }, "{text}" }
-                            }
+            if !second_top && !other.is_empty() {
+                div { class: "lm-sub-second", {cue_lines(&other)} }
+            }
+            {cue_lines(&showing)}
+        }
+        if second_top && !other.is_empty() {
+            div {
+                class: "lm-subs lm-subs-top",
+                "data-size": "{style.size}",
+                "data-bg": "{style.background}",
+                "data-font": "{style.font}",
+                "data-color": "{style.color}",
+                "data-raised": if raised { "true" } else { "false" },
+                "aria-live": "off",
+                div { class: "lm-sub-second", {cue_lines(&other)} }
+            }
+        }
+    }
+}
+
+/// The lines of the cues showing now.
+fn cue_lines(cues: &[&Cue]) -> Element {
+    rsx! {
+        for (i, cue) in cues.iter().enumerate() {
+            div { key: "{cue.start}-{i}", class: "lm-sub-cue",
+                for (j, line) in cue.lines.iter().enumerate() {
+                    div { key: "{j}", class: "lm-sub-line",
+                        for (k, (text, italic)) in line.iter().enumerate() {
+                            span { key: "{k}", class: if *italic { "lm-sub-i" } else { "" }, "{text}" }
                         }
                     }
                 }
@@ -242,14 +287,20 @@ pub fn SubtitleOverlay(
 /// subtitle rows in Settings > Playback, so changes can be judged without
 /// starting a video.
 #[component]
-pub fn SubtitlePreview() -> Element {
+pub fn SubtitlePreview(#[props(default)] over_hdr: bool) -> Element {
     let app = crate::state::use_app();
-    let style = SubtitleStyle::from_settings(&app);
+    let mut style = SubtitleStyle::from_settings(&app);
+    let mut light = String::new();
+    if over_hdr {
+        style = style.over_hdr(&app);
+        let percent = app.choice("playback.subtitle_hdr_brightness", "100");
+        light = format!("filter: brightness({percent}%);");
+    }
     let text = crate::i18n::t("settings.playback.subtitle_preview.text");
     rsx! {
         div { class: "lm-sub-preview", role: "img",
             "aria-label": "{crate::i18n::t(\"settings.playback.subtitle_preview\")}: {text}",
-            div { class: "lm-subs lm-subs-preview", "aria-hidden": "true",
+            div { class: "lm-subs lm-subs-preview", "aria-hidden": "true", style: "{light}",
                 "data-size": "{style.size}",
                 "data-bg": "{style.background}",
                 "data-font": "{style.font}",

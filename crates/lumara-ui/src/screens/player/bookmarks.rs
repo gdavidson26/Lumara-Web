@@ -93,6 +93,7 @@ mod tests {
             series_name: "Severance".into(),
             season: Some(1),
             episode: Some(3),
+            season_id: None,
         });
         assert_eq!(bookmark_name(&ep), "Severance S1:E3");
     }

@@ -28,7 +28,8 @@ pub struct DeviceSignals {
     /// The system "reduce motion" accessibility setting is on.
     pub prefers_reduced_motion: bool,
     /// The system's appearance: `Some(true)` light, `Some(false)` dark,
-    /// `None` when the engine doesn't say (Chromium before 76, so 2020 TVs).
+    /// `None` when the engine doesn't say (Chromium before 76, so 2020 TVs)
+    /// or in a TV app, where "light" only means nobody chose.
     pub prefers_light: Option<bool>,
     /// The system asks for more contrast (`prefers-contrast: more`) or forces
     /// its own colours (Windows high contrast, `forced-colors: active`).
@@ -71,7 +72,12 @@ pub fn signals() -> DeviceSignals {
             // feature matches neither, which means "no preference".
             prefers_light: if matches(&window, "(prefers-color-scheme: dark)") {
                 Some(false)
-            } else if matches(&window, "(prefers-color-scheme: light)") {
+            } else if !crate::packaged::is_packaged()
+                && matches(&window, "(prefers-color-scheme: light)")
+            {
+                // Not in TV apps: engines answer "light" when nobody chose
+                // anything (seen on webOS 26, Chromium 132), and a TV without
+                // a choice should be Dark.
                 Some(true)
             } else {
                 None
@@ -133,6 +139,23 @@ pub fn watch_preferences(on_change: impl Fn() + 'static) {
     }
 }
 
+/// Pixels the engine really draws per CSS pixel, for sizing pictures.
+///
+/// Usually `devicePixelRatio`. LG's 2020 4K TVs (webOS 5) report 2 there
+/// because of the panel, but draw web apps at 1920x1080 and let the TV scale
+/// the result up; their media queries tell the truth (`1dppx` matches, `2dppx`
+/// doesn't; measured on a 65UN6950). Believing the 2 made Lumara fetch and
+/// decode 3840-wide backdrops that were shrunk before anyone saw them.
+/// A zoomed browser (say 1.5) never matches `1dppx`, so it isn't affected.
+#[cfg(target_arch = "wasm32")]
+pub fn drawn_pixel_ratio(window: &web_sys::Window) -> f64 {
+    if matches(window, "(resolution: 1dppx)") {
+        1.0
+    } else {
+        window.device_pixel_ratio().max(1.0)
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn matches(window: &web_sys::Window, query: &str) -> bool {
     window
@@ -164,6 +187,27 @@ pub async fn sample_frames(window_ms: u32) -> Vec<f64> {
     }
 }
 
+/// Waits for the next picture the browser is about to draw and returns its
+/// time (ms since the page opened, the same for everyone who waited for it).
+/// Hidden pages draw nothing, so there it returns after a short while.
+pub async fn next_frame() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        wasm_bindgen_futures::JsFuture::from(web::lm_next_frame())
+            .await
+            .ok()
+            .and_then(|t| t.as_f64())
+            .unwrap_or_default()
+    }
+    // Off the web there are no pictures to wait for: every call is a new one.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        CALLS.fetch_add(1, Ordering::Relaxed).into()
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web {
     use wasm_bindgen::prelude::*;
@@ -184,8 +228,16 @@ export function lm_sample_frames(ms) {
     requestAnimationFrame(frame);
   });
 }
+export function lm_next_frame() {
+  return new Promise((resolve) => {
+    // Whichever comes first; resolving a second time does nothing.
+    const late = setTimeout(() => resolve(performance.now()), 250);
+    requestAnimationFrame((t) => { clearTimeout(late); resolve(t); });
+  });
+}
 "#)]
     extern "C" {
+        pub fn lm_next_frame() -> js_sys::Promise;
         pub fn lm_sample_frames(ms: u32) -> js_sys::Promise;
     }
 }

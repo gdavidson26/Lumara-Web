@@ -44,6 +44,9 @@ struct Platform {
     store: String,
     status: Status,
     phase: String,
+    /// The public repository its releases are in, once there is one.
+    #[serde(default)]
+    repo: Option<String>,
 }
 
 /// One row of `meta/features.toml`.
@@ -219,11 +222,14 @@ fn render_downloads(rows: &[Platform]) -> String {
     for p in rows {
         let released = matches!(p.status, Status::Beta | Status::Available | Status::Done);
         let download = if released {
-            format!(
-                "[`{}`]({REPO_URL}/releases?q={}-v&expanded=true)",
-                cell(&p.asset),
-                p.id
-            )
+            match &p.repo {
+                Some(repo) => format!("[`{}`]({repo}/releases/latest)", cell(&p.asset)),
+                None => format!(
+                    "[`{}`]({REPO_URL}/releases?q={}-v&expanded=true)",
+                    cell(&p.asset),
+                    p.id
+                ),
+            }
         } else {
             format!("Not released yet ({})", cell(&p.phase))
         };

@@ -18,7 +18,8 @@ use crate::model::{
     QuickConnectCode, ServerInfo, Session,
 };
 use crate::playback::{
-    MediaSegment, MediaSource, PlaybackInfo, PlaybackRequest, ProgressReport, TrickplayInfo,
+    Conversion, MediaSegment, MediaSource, PlaybackInfo, PlaybackRequest, ProgressReport,
+    TrickplayInfo,
 };
 use crate::{CoreError, CoreResult};
 
@@ -71,6 +72,13 @@ pub trait MediaServer {
 
     /// Next episode to watch for each show in progress.
     fn next_up(&self, limit: u32) -> BoxFuture<'_, CoreResult<Vec<MediaItem>>>;
+
+    /// The episode to watch next in one show: the one in progress, else the
+    /// first not watched, also for a show nobody started. `None` once
+    /// everything is watched.
+    fn next_in_show(&self, _series_id: &str) -> BoxFuture<'_, CoreResult<Option<MediaItem>>> {
+        Box::pin(async { Err(CoreError::Unsupported { platform: "server" }) })
+    }
 
     /// Recently added items in a library.
     fn latest(&self, library_id: &str, limit: u32) -> BoxFuture<'_, CoreResult<Vec<MediaItem>>>;
@@ -146,6 +154,12 @@ pub trait MediaServer {
 
     /// Tells the server to stop converting for this playback (frees its CPU).
     fn stop_encoding(&self, play_session_id: &str) -> BoxFuture<'_, CoreResult<()>>;
+
+    /// What the server is converting for this device right now, for the
+    /// player's info. `None` when it converts nothing or can't say.
+    fn conversion(&self) -> BoxFuture<'_, CoreResult<Option<Conversion>>> {
+        Box::pin(async { Ok(None) })
+    }
 
     /// Marks an item (or a whole series or season) watched or unwatched for
     /// the signed-in user. Unwatched also clears its resume point.
@@ -367,6 +381,28 @@ pub trait MediaServer {
         _name: &str,
         _year: Option<i32>,
     ) -> BoxFuture<'_, CoreResult<Vec<RemoteMatch>>> {
+        Box::pin(async { Err(unsupported()) })
+    }
+
+    /// Subtitles the server's providers have for a title, best first.
+    /// `language` is a three-letter code. Needs the account's permission to
+    /// manage subtitles ([`UserPolicy::manage_subtitles`]).
+    fn find_subtitles(
+        &self,
+        _item_id: &str,
+        _language: &str,
+    ) -> BoxFuture<'_, CoreResult<Vec<crate::subtitles::RemoteSubtitle>>> {
+        Box::pin(async { Err(unsupported()) })
+    }
+
+    /// Has the server download one of them and add it to the title. Success
+    /// only means it was asked: the new track appears a little later, and the
+    /// server doesn't say when a download failed.
+    fn download_subtitle(
+        &self,
+        _item_id: &str,
+        _subtitle_id: &str,
+    ) -> BoxFuture<'_, CoreResult<()>> {
         Box::pin(async { Err(unsupported()) })
     }
 

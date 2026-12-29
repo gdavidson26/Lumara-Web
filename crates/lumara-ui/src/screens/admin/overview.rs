@@ -43,7 +43,7 @@ fn ServerCard() -> Element {
     let facts: Vec<String> = [
         format!("Jellyfin {}", o.version),
         o.os.clone(),
-        o.architecture.clone(),
+        processor(&o.architecture),
     ]
     .into_iter()
     .filter(|s| !s.trim().is_empty() && s.trim() != "Jellyfin")
@@ -266,6 +266,17 @@ fn folder_label(kind: &FolderKind) -> String {
         FolderKind::Library(name) => return t("admin.folder.library").replace("{name}", name),
     };
     t(key).to_string()
+}
+
+/// The kind of processor, as people know it. Jellyfin sends .NET's names.
+fn processor(name: &str) -> String {
+    match name.to_ascii_lowercase().as_str() {
+        "x64" => "64-bit".into(),
+        "x86" => "32-bit".into(),
+        "arm64" => "ARM 64-bit".into(),
+        "arm" => "ARM 32-bit".into(),
+        _ => name.to_string(),
+    }
 }
 
 #[cfg(test)]

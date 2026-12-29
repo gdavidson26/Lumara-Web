@@ -5,7 +5,8 @@
 //! screen, and asks for the PIN before anything that leaves the profile:
 //! opening those screens, the Accounts screen (switching profiles, signing
 //! out). The right PIN unlocks for [`UNLOCK_MINUTES`] or until another account
-//! becomes active.
+//! becomes active. While nobody is signed in (the profile screen at start-up),
+//! a device with a kid profile asks for the PIN before anyone else's profile.
 //!
 //! Everything here is device-local (user decision 2026-11-23): Jellyfin 10.9+
 //! has no server PIN, and what a kid can watch is set by the parental controls
@@ -116,17 +117,26 @@ impl KidLock {
         self.doc.read().pin.is_some()
     }
 
-    /// Whether the active account is a kid profile that isn't unlocked right
-    /// now: the screens behind the PIN stay closed.
+    /// What the PIN guards right now, as the key an unlock is stored under:
+    /// the active kid profile, or, while nobody is signed in, a device that
+    /// has one. Without the second, restarting Lumara and choosing a parent
+    /// on the profile screen would be a way around the PIN.
+    fn guarding(&self) -> Option<String> {
+        match &*self.conn.active.read() {
+            Some(active) => self.is_kid(active).then(|| active.key()),
+            None => (self.has_pin() && self.conn.accounts.read().iter().any(|a| self.is_kid(a)))
+                .then(String::new),
+        }
+    }
+
+    /// Whether the PIN is needed right now: the screens behind it stay
+    /// closed, and so do the other profiles.
     pub fn locked(&self) -> bool {
-        let Some(active) = self.conn.active.read().clone() else {
+        let Some(guarding) = self.guarding() else {
             return false;
         };
-        if !self.is_kid(&active) {
-            return false;
-        }
         let now = crate::time::now_unix();
-        !matches!(&*self.unlocked.read(), Some((key, until)) if *key == active.key() && now < *until)
+        !matches!(&*self.unlocked.read(), Some((key, until)) if *key == guarding && now < *until)
     }
 
     /// Whether the active account is a kid profile (locked or not).
@@ -138,7 +148,7 @@ impl KidLock {
             .is_some_and(|a| self.is_kid(a))
     }
 
-    /// Checks `entered` and, if right, unlocks the active kid profile.
+    /// Checks `entered` and, if right, unlocks what the PIN guards.
     pub fn try_unlock(&mut self, entered: &str) -> Unlock {
         let now = crate::time::now_unix();
         let mut doc = self.doc.peek().clone();
@@ -160,9 +170,9 @@ impl KidLock {
             doc.wait_until = 0;
             self.save(&doc);
             self.doc.set(doc);
-            if let Some(active) = self.conn.active.peek().clone() {
+            if let Some(guarding) = self.guarding() {
                 let until = now + UNLOCK_MINUTES * 60;
-                self.unlocked.set(Some((active.key(), until)));
+                self.unlocked.set(Some((guarding, until)));
                 self.relock_at(until);
             }
             return Unlock::Opened;

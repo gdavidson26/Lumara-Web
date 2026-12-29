@@ -14,6 +14,7 @@ use crate::app::{FocusWhenReady, Route};
 use crate::components::{Button, Dialog};
 use crate::focus::Focusable;
 use crate::i18n::t;
+use crate::icons::{Icon, IconView};
 use crate::kids::{PinError, Unlock, use_kids};
 
 /// The keys on the pad, in reading order (3 columns). "del" removes a digit.
@@ -37,10 +38,15 @@ pub fn PinPad(
     // Enter means "done" rather than "press the focused key".
     let mut typed = use_signal(|| false);
     // Emptied whenever the parent bumps `clear`.
+    // The next PIN starts at the first key, not on the button that was pressed.
+    let focus = crate::focus::use_focus();
+    let first_key = format!("{group}-key-1");
     use_effect(use_reactive!(|clear| {
-        let _ = clear;
         digits.set(String::new());
         typed.set(false);
+        if clear > 0 {
+            focus.focus(&first_key);
+        }
     }));
     let mut press = move |k: &str| {
         if disabled {
@@ -102,7 +108,7 @@ pub fn PinPad(
                         Focusable { key: "{k}", id: format!("{group}-key-{k}"), group: group.clone(), class: "lm-pin-key",
                             label: if k == "del" { t("pin.delete").to_string() } else { k.to_string() },
                             onactivate: move |_| press(k), onkey: on_key,
-                            if k == "del" { "\u{232b}" } else { "{k}" }
+                            if k == "del" { IconView { icon: Icon::Erase } } else { "{k}" }
                         }
                     }
                 }
@@ -115,36 +121,51 @@ pub fn PinPad(
     }
 }
 
+/// The PIN pad with its answers: what's wrong, how many tries are left, how
+/// long to wait. `onopen` runs when the PIN was right.
+#[component]
+fn PinEntry(group: String, onopen: EventHandler<()>) -> Element {
+    let mut kids = use_kids();
+    let mut message = use_signal(|| None::<String>);
+    let mut clear = use_signal(|| 0u32);
+    rsx! {
+        PinPad { group, submit_label: t("pin.unlock").to_string(), clear: clear(),
+            onsubmit: move |entered: String| {
+                match kids.try_unlock(&entered) {
+                    Unlock::Opened => {
+                        message.set(None);
+                        onopen.call(());
+                    }
+                    Unlock::Wrong { left } => {
+                        message.set(Some(crate::i18n::count(left as usize, "pin.wrong_one", "pin.wrong_many")));
+                        clear += 1;
+                    }
+                    Unlock::Wait(secs) => {
+                        message.set(Some(wait_text(secs)));
+                        clear += 1;
+                    }
+                }
+            } }
+        if let Some(m) = message() { p { class: "lm-form-error", role: "alert", "{m}" } }
+    }
+}
+
 /// Shown instead of a screen a locked kid profile can't open. The right PIN
 /// opens it (and everything else) for a few minutes.
 #[component]
 pub fn PinGate() -> Element {
-    let mut kids = use_kids();
     let nav = navigator();
-    let mut message = use_signal(|| None::<String>);
-    let mut clear = use_signal(|| 0u32);
+    let signed_in = crate::session::use_connection().active.read().is_some();
     rsx! {
         // Takes focus from the top bar (the account button that led here), so
         // typed digits reach the pad straight away.
         FocusWhenReady { id: "pin-gate-key-1".to_string() }
         div { class: "lm-form lm-glass lm-pin-gate",
             h1 { "{t(\"pin.gate_title\")}" }
-            p { class: "lm-form-intro", "{t(\"pin.gate_intro\")}" }
-            PinPad { group: "pin-gate".to_string(), submit_label: t("pin.unlock").to_string(), clear: clear(),
-                onsubmit: move |entered: String| {
-                    match kids.try_unlock(&entered) {
-                        Unlock::Opened => message.set(None),
-                        Unlock::Wrong { left } => {
-                            message.set(Some(crate::i18n::count(left as usize, "pin.wrong_one", "pin.wrong_many")));
-                            clear += 1;
-                        }
-                        Unlock::Wait(secs) => {
-                            message.set(Some(wait_text(secs)));
-                            clear += 1;
-                        }
-                    }
-                } }
-            if let Some(m) = message() { p { class: "lm-form-error", role: "alert", "{m}" } }
+            p { class: "lm-form-intro",
+                if signed_in { "{t(\"pin.gate_intro\")}" } else { "{t(\"pin.gate_intro_shared\")}" }
+            }
+            PinEntry { group: "pin-gate".to_string(), onopen: |_| {} }
             div { class: "lm-form-footer",
                 Button { id: "pin-gate-home", group: Some("pin-gate".to_string()), label: t("pin.back_home").to_string(),
                     onactivate: move |_| { nav.replace(Route::Home {}); } }
@@ -152,6 +173,29 @@ pub fn PinGate() -> Element {
                 // password) leaves the kid profile without it.
                 Button { id: "pin-gate-other", group: Some("pin-gate".to_string()), label: t("pin.other_account").to_string(),
                     onactivate: move |_| { nav.push(Route::Connect {}); } }
+            }
+        }
+    }
+}
+
+/// Asks for the PIN before opening `name`'s profile from the profile screen.
+/// `onpassword` is for someone who forgot the PIN: their own password works.
+#[component]
+pub fn PinDialog(
+    name: String,
+    onopen: EventHandler<()>,
+    onpassword: EventHandler<()>,
+    onclose: EventHandler<()>,
+) -> Element {
+    let scope = "pin-profile".to_string();
+    rsx! {
+        Dialog { scope: scope.clone(), title: t("pin.gate_title").to_string(),
+            initial: "pin-profile-key-1".to_string(), onclose: move |_| onclose.call(()),
+            p { class: "lm-hint", {t("pin.profile_intro").replace("{name}", &name)} }
+            PinEntry { group: scope.clone(), onopen: move |_| onopen.call(()) }
+            div { class: "lm-form-footer",
+                Button { id: "pin-profile-password", group: Some(scope), label: t("entry.use_password").to_string(),
+                    onactivate: move |_| onpassword.call(()) }
             }
         }
     }

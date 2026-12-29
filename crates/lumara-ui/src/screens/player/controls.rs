@@ -12,25 +12,27 @@ use std::time::Duration;
 use dioxus::prelude::*;
 use lumara_core::model::{ItemKind, MediaItem};
 use lumara_core::playback::{MediaStream, SegmentKind, StreamKind};
+use lumara_core::track_name::TrackName;
 use lumara_playback::Reason;
 
-use super::session::{Prepared, format_time, skip_label};
+use super::session::{Prepared, Steps, format_time, skip_label};
 use super::{Ctl, Menu, rung_key, tracks_of};
 use crate::app::use_initial_focus;
 use crate::components::Button;
-use crate::focus::{Focusable, use_focus};
+use crate::focus::{FocusManager, Focusable, use_focus};
 use crate::i18n::t;
 use crate::icons::{Icon, IconView};
 use crate::media::hero_images;
 use crate::session::use_connection;
 use crate::shortcuts::Action;
+use crate::viewing::{SLEEP_MINUTES, Sleep};
 
 /// Width of the trickplay preview, in rem.
 const PREVIEW_REM: f64 = 11.0;
 
 /// The full control layer for a playing item.
 #[component]
-pub fn Chrome(prepared: Prepared, step: f64, onback: EventHandler<()>) -> Element {
+pub fn Chrome(prepared: Prepared, steps: Steps, onback: EventHandler<()>) -> Element {
     let ctl = use_context::<Ctl>();
     let companion = crate::companion::use_companion();
     use_initial_focus("player-play");
@@ -45,6 +47,7 @@ pub fn Chrome(prepared: Prepared, step: f64, onback: EventHandler<()>) -> Elemen
     // Volume lives on the desktop only: TVs and phones have volume keys that
     // drive the system volume, which a web page can't see or change.
     let desktop = app.form() == crate::form::FormFactor::Desktop;
+    let tv = app.form() == crate::form::FormFactor::Tv;
     // The bar's height places the skip and up-next cards just above it.
     let mut bar_el = use_signal(|| None::<std::rc::Rc<MountedData>>);
     let measure_bar = move || {
@@ -66,10 +69,15 @@ pub fn Chrome(prepared: Prepared, step: f64, onback: EventHandler<()>) -> Elemen
             measure_bar();
         }
     });
+    // For menus opened from another menu. It's made here because this outlives
+    // both: what a menu starts itself ends when it's taken away.
+    let focus = use_focus();
+    let onmenu = use_callback(move |menu: Menu| toggle_menu(ctl, &focus, menu));
+    let can_find = super::find_subs::offered(&use_connection(), &prepared);
     // Live TV: no scrub bar or skipping, a programme bar and channel list instead.
     let live = super::live::is_live(&prepared);
-    let rewind = t("player.rewind").replace("{s}", &format!("{step:.0}"));
-    let forward = t("player.forward").replace("{s}", &format!("{step:.0}"));
+    let rewind = t("player.rewind").replace("{s}", &format!("{:.0}", steps.back));
+    let forward = t("player.forward").replace("{s}", &format!("{:.0}", steps.forward));
     // Tooltips name each icon button, with its keyboard shortcut on desktop.
     let tip =
         move |label: &str, action: Option<Action>| crate::shortcuts::tooltip(&app, label, action);
@@ -92,7 +100,7 @@ pub fn Chrome(prepared: Prepared, step: f64, onback: EventHandler<()>) -> Elemen
                     IconView { icon: Icon::Back }
                 }
                 div { class: "lm-player-title",
-                    if let Some(l) = logo { img { class: "lm-player-logo", src: "{l}", alt: "{title}" } } else { h1 { "{title}" } }
+                    crate::media::TitleLogo { src: logo, class: "lm-player-logo", title: title.clone(), h1 { "{title}" } }
                     if let Some(s) = subtitle { p { "{s}" } }
                 }
             }
@@ -101,9 +109,10 @@ pub fn Chrome(prepared: Prepared, step: f64, onback: EventHandler<()>) -> Elemen
                 if live {
                     super::live::LiveBar { channel_id: item.id.clone() }
                 } else {
-                    Scrubber { prepared: prepared.clone(), step }
+                    Scrubber { prepared: prepared.clone(), steps }
                     div { class: "lm-player-times",
                         span { "{format_time((ctl.position)())}" }
+                        span { class: "lm-player-ends", "{ends_line(&ctl)}" }
                         span { "-{format_time(((ctl.duration)() - (ctl.position)()).max(0.0))}" }
                     }
                 }
@@ -111,7 +120,7 @@ pub fn Chrome(prepared: Prepared, step: f64, onback: EventHandler<()>) -> Elemen
                     div { class: "lm-player-group",
                         if !live {
                             Focusable { id: "player-rewind", group: "player-buttons".to_string(), class: "lm-icon-button", label: rewind.clone(), tooltip: tip(&rewind, Some(Action::JumpBack)),
-                                onactivate: move |_| { ctl.seek_by(-step); ctl.poke(); },
+                                onactivate: move |_| { ctl.jump(-steps.back); ctl.poke(); },
                                 IconView { icon: Icon::Rewind }
                             }
                         }
@@ -122,7 +131,7 @@ pub fn Chrome(prepared: Prepared, step: f64, onback: EventHandler<()>) -> Elemen
                         }
                         if !live {
                             Focusable { id: "player-forward", group: "player-buttons".to_string(), class: "lm-icon-button", label: forward.clone(), tooltip: tip(&forward, Some(Action::JumpForward)),
-                                onactivate: move |_| { ctl.seek_by(step); ctl.poke(); },
+                                onactivate: move |_| { ctl.jump(steps.forward); ctl.poke(); },
                                 IconView { icon: Icon::Forward }
                             }
                         }
@@ -134,7 +143,7 @@ pub fn Chrome(prepared: Prepared, step: f64, onback: EventHandler<()>) -> Elemen
                         if !tracks_of(&prepared, StreamKind::Audio).is_empty() {
                             MenuButton { id: "player-audio", icon: Icon::Audio, label: t("player.audio").to_string(), menu: Menu::Audio, action: Action::Audio }
                         }
-                        if !tracks_of(&prepared, StreamKind::Subtitle).is_empty() {
+                        if !tracks_of(&prepared, StreamKind::Subtitle).is_empty() || can_find {
                             MenuButton { id: "player-subs", icon: Icon::Subtitles, label: t("player.subtitles").to_string(), menu: Menu::Subtitles, action: Action::Subtitles }
                         }
                         if live {
@@ -143,6 +152,7 @@ pub fn Chrome(prepared: Prepared, step: f64, onback: EventHandler<()>) -> Elemen
                         if super::chapters::has_chapters(&prepared) {
                             MenuButton { id: "player-chapters", icon: Icon::Chapters, label: t("player.chapters").to_string(), menu: Menu::Chapters }
                         }
+                        MenuButton { id: "player-sleep", icon: Icon::Clock, label: t("player.sleep").to_string(), menu: Menu::Sleep }
                         MenuButton { id: "player-info", icon: Icon::Info, label: t("player.info").to_string(), menu: Menu::Info, action: Action::Info }
                         if *companion.available.read() {
                             Focusable { id: "player-bookmark", group: "player-buttons".to_string(), class: "lm-icon-button", label: t("player.bookmark").to_string(), tooltip: tip(t("player.bookmark"), Some(Action::Bookmark)),
@@ -167,23 +177,44 @@ pub fn Chrome(prepared: Prepared, step: f64, onback: EventHandler<()>) -> Elemen
                                 IconView { icon: Icon::Pip }
                             }
                         }
-                        Focusable { id: "player-fullscreen", group: "player-buttons".to_string(), class: "lm-icon-button", label: t("player.fullscreen").to_string(), tooltip: tip(t("player.fullscreen"), Some(Action::Fullscreen)),
+                        // An app on a TV always fills the screen.
+                        if !tv { Focusable { id: "player-fullscreen", group: "player-buttons".to_string(), class: "lm-icon-button", label: t("player.fullscreen").to_string(), tooltip: tip(t("player.fullscreen"), Some(Action::Fullscreen)),
                             onactivate: move |_| { if let Some(v) = (ctl.video)().as_ref() { v.toggle_fullscreen(); } },
                             IconView { icon: Icon::Fullscreen }
-                        }
+                        } }
                     }
                 }
             }
+            if menu.is_some() { MenuScope {} }
             match menu {
-                Some(Menu::Audio) => rsx! { TrackPanel { prepared: prepared.clone(), kind: StreamKind::Audio } },
-                Some(Menu::Subtitles) => rsx! { TrackPanel { prepared: prepared.clone(), kind: StreamKind::Subtitle } },
+                Some(Menu::Audio) => rsx! { TrackPanel { prepared: prepared.clone(), kind: StreamKind::Audio, onmenu } },
+                Some(Menu::Subtitles) => rsx! { TrackPanel { prepared: prepared.clone(), kind: StreamKind::Subtitle, onmenu } },
+                Some(Menu::Second) => rsx! { SecondPanel { prepared: prepared.clone() } },
+                Some(Menu::FindSubtitles) => rsx! { super::find_subs::FindPanel { prepared: prepared.clone() } },
                 Some(Menu::Chapters) => rsx! { super::chapters::ChaptersPanel { prepared: prepared.clone() } },
                 Some(Menu::Channels) => rsx! { super::live::ChannelsPanel { prepared: prepared.clone() } },
                 Some(Menu::Info) => rsx! { InfoPanel { prepared: prepared.clone() } },
+                Some(Menu::Sleep) => rsx! { SleepPanel { live, episode: item.kind == ItemKind::Episode } },
                 None => rsx! {},
             }
         }
     }
+}
+
+/// "Ends at 10:45 PM", and what's left on the sleep timer.
+fn ends_line(ctl: &Ctl) -> String {
+    let mut parts = Vec::new();
+    let left = (ctl.duration)() - (ctl.position)();
+    if left > 0.0
+        && let Some(clock) = crate::time::clock_in(left.round() as i64)
+    {
+        parts.push(t("player.ends_at").replace("{t}", &clock));
+    }
+    let sleep = (ctl.viewing.sleep)();
+    if let Some(n) = sleep.minutes_left(crate::time::now_ms()) {
+        parts.push(t("player.sleep.left").replace("{n}", &n.to_string()));
+    }
+    parts.join(" \u{00b7} ")
 }
 
 /// Title and second line: "Show" + "S1 · E2 · Episode", or the film title.
@@ -204,6 +235,48 @@ fn titles(item: &MediaItem) -> (String, Option<String>) {
     }
 }
 
+/// Keeps the arrows inside the open menu, and puts the selection back on the
+/// button it was opened from when it closes. Without it, Left from a menu
+/// lands on the scrub bar behind it, and the next press jumps the film.
+#[component]
+fn MenuScope() -> Element {
+    let focus = use_focus();
+    let close = focus.clone();
+    use_hook(move || focus.push_modal("player-menu"));
+    use_drop(move || close.pop_modal("player-menu"));
+    rsx! {}
+}
+
+/// Opens `menu` with the remote's selection inside it, or closes it when it's
+/// the one that's open. Every way to a menu comes through here (its button,
+/// a key, the remote's color buttons), so none of them leaves the selection
+/// behind on the control bar.
+pub(super) fn toggle_menu(ctl: Ctl, focus: &FocusManager, menu: Menu) {
+    let mut open = ctl.menu;
+    if *open.peek() == Some(menu) {
+        open.set(None);
+    } else {
+        open.set(Some(menu));
+        let f = focus.clone();
+        spawn(async move {
+            // The menu is drawn first.
+            crate::time::sleep(Duration::from_millis(32)).await;
+            // Track lists open on the track in use.
+            let in_use = match menu {
+                Menu::Subtitles => (*ctl.subtitle.peek()).map(|i| format!("player-track-{i}")),
+                Menu::Audio => (*ctl.audio.peek()).map(|i| format!("player-track-{i}")),
+                Menu::Second => ctl.second_now().map(|i| format!("player-second-{i}")),
+                Menu::Info => Some("player-info-keep".to_string()),
+                _ => None,
+            };
+            if !in_use.is_some_and(|id: String| f.focus(&id)) {
+                f.focus_first_in_group("player-menu");
+            }
+        });
+    }
+    ctl.poke();
+}
+
 #[component]
 fn MenuButton(
     id: String,
@@ -222,29 +295,7 @@ fn MenuButton(
     rsx! {
         Focusable { id: "{id}", group: "player-buttons".to_string(), class: "lm-icon-button", label: label.clone(), current: open, tooltip,
             onactivate: move |_| {
-                let mut m = ctl.menu;
-                if open {
-                    m.set(None);
-                } else {
-                    m.set(Some(menu));
-                    let f = focus.clone();
-                    spawn(async move {
-                        crate::time::sleep(Duration::from_millis(32)).await;
-                        // Track lists open on the track in use.
-                        let in_use = match menu {
-                            Menu::Subtitles => *ctl.subtitle.peek(),
-                            Menu::Audio => match ctl.prepared.peek().as_ref() {
-                                Some(Ok(p)) => p.audio,
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        if !in_use.is_some_and(|i| f.focus(&format!("player-track-{i}"))) {
-                            f.focus_first_in_group("player-menu");
-                        }
-                    });
-                }
-                ctl.poke();
+                toggle_menu(ctl, &focus, menu);
             },
             IconView { icon }
         }
@@ -364,7 +415,7 @@ fn VolumeControl() -> Element {
 /// on release (seeking on every move would make the server restart a stream
 /// dozens of times). A press without moving is a click-to-seek.
 #[component]
-fn Scrubber(prepared: Prepared, step: f64) -> Element {
+fn Scrubber(prepared: Prepared, steps: Steps) -> Element {
     let ctl = use_context::<Ctl>();
     let conn = use_connection();
     // Where a drag currently is, in seconds; `None` when not dragging.
@@ -387,17 +438,6 @@ fn Scrubber(prepared: Prepared, step: f64) -> Element {
     let buffered = pct((ctl.buffered)());
     let preview = dragging.or((ctl.preview)());
 
-    // Keyboard seeking shows the preview briefly.
-    let flash_preview = move |t: f64| {
-        let mut p = ctl.preview;
-        p.set(Some(t));
-        spawn(async move {
-            crate::time::sleep(Duration::from_millis(1200)).await;
-            if *p.peek() == Some(t) {
-                p.set(None);
-            }
-        });
-    };
     let measure = move || {
         spawn(async move {
             if let Some(m) = el.peek().clone()
@@ -409,7 +449,7 @@ fn Scrubber(prepared: Prepared, step: f64) -> Element {
     };
 
     let tile = preview.and_then(|t| {
-        let info = prepared.trickplay.clone()?;
+        let info = ctl.extras.read().trickplay.clone()?;
         let server = conn.server()?;
         let (sheet, col, row) = info.locate(t);
         let url = server.trickplay_sheet_url(&prepared.item.id, &prepared.source.id, &info, sheet);
@@ -423,16 +463,21 @@ fn Scrubber(prepared: Prepared, step: f64) -> Element {
             group: "player-scrub".to_string(),
             class: if dragging.is_some() { "lm-scrub lm-scrub-dragging" } else { "lm-scrub" },
             role: "slider",
+            // The pointer crosses it on the way to the buttons, and still
+            // clicks and drags it. Selecting it too would leave the arrows
+            // jumping through the film.
+            hover: false,
             label: format!("{} {}", format_time((ctl.position)()), format_time(duration)),
             onkey: Callback::new(move |key: String| {
-                let delta = match key.as_str() {
-                    "ArrowLeft" => -step,
-                    "ArrowRight" => step,
+                match key.as_str() {
+                    // A slip on the way here from the buttons.
+                    "ArrowLeft" | "ArrowRight" if !ctl.meant(true) => {}
+                    "ArrowLeft" => ctl.jump(-steps.back),
+                    "ArrowRight" => ctl.jump(steps.forward),
+                    // There's nothing else OK could mean on the bar.
+                    "Enter" => ctl.toggle_play(),
                     _ => return false,
-                };
-                let target = ((ctl.position)() + delta).max(0.0);
-                ctl.seek_to(target);
-                flash_preview(target);
+                }
                 ctl.poke();
                 true
             }),
@@ -516,11 +561,11 @@ fn Scrubber(prepared: Prepared, step: f64) -> Element {
 
 /// Audio or subtitle choices.
 #[component]
-fn TrackPanel(prepared: Prepared, kind: StreamKind) -> Element {
+fn TrackPanel(prepared: Prepared, kind: StreamKind, onmenu: EventHandler<Menu>) -> Element {
     let ctl = use_context::<Ctl>();
     let streams = tracks_of(&prepared, kind);
     let current = if kind == StreamKind::Audio {
-        prepared.audio
+        (ctl.audio)()
     } else {
         (ctl.subtitle)()
     };
@@ -533,6 +578,13 @@ fn TrackPanel(prepared: Prepared, kind: StreamKind) -> Element {
         let mut m = ctl.menu;
         m.set(None);
     };
+    let subtitles = kind == StreamKind::Subtitle;
+    let second = subtitles && current.is_some() && !second_choices(&prepared, current).is_empty();
+    let second_now = ctl
+        .second_now()
+        .and_then(|i| prepared.source.stream(i))
+        .map(|s| s.track_name().name);
+    let find = subtitles && super::find_subs::offered(&use_connection(), &prepared);
     rsx! {
         div { class: "lm-player-menu lm-glass", role: "dialog", "aria-label": "{title}",
             h2 { "{title}" }
@@ -544,6 +596,173 @@ fn TrackPanel(prepared: Prepared, kind: StreamKind) -> Element {
             }
             for s in streams {
                 TrackItem { key: "{s.index}", stream: s.clone(), kind, selected: current == Some(s.index), onpick: move |_| close() }
+            }
+            // Burned-in subtitles are part of the picture and can't move.
+            if kind == StreamKind::Subtitle && current.and_then(|i| prepared.source.stream(i)).is_some_and(|s| !super::session::needs_burn_in(s)) {
+                SubtitleTiming {}
+            }
+            if second || find {
+                div { class: "lm-menu-more",
+                    if second {
+                        MoreItem { id: "player-sub-second", to: Menu::Second, onmenu, name: t("player.second").to_string(),
+                            detail: second_now.unwrap_or_else(|| t("player.subtitles_off").to_string()) }
+                    }
+                    if find {
+                        MoreItem { id: "player-sub-find", to: Menu::FindSubtitles, onmenu, name: t("player.find").to_string(), detail: String::new() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An entry that opens another menu in place of this one.
+#[component]
+fn MoreItem(
+    id: String,
+    to: Menu,
+    name: String,
+    detail: String,
+    onmenu: EventHandler<Menu>,
+) -> Element {
+    rsx! {
+        Focusable { id, group: "player-menu".to_string(), class: "lm-menu-item", label: if detail.is_empty() { name.clone() } else { format!("{name}, {detail}") },
+            onactivate: move |_| onmenu.call(to),
+            span { "{name}" }
+            span { class: "lm-menu-detail", "{detail}" }
+        }
+    }
+}
+
+/// The text tracks that could go next to the first one.
+fn second_choices(p: &Prepared, first: Option<u32>) -> Vec<MediaStream> {
+    tracks_of(p, StreamKind::Subtitle)
+        .into_iter()
+        .filter(|s| s.is_text && Some(s.index) != first)
+        .collect()
+}
+
+/// Picks a second set of subtitles, shown together with the first.
+#[component]
+fn SecondPanel(prepared: Prepared) -> Element {
+    let ctl = use_context::<Ctl>();
+    let now = ctl.second_now();
+    let title = t("player.second");
+    let pick = move |index: Option<u32>| {
+        let mut p = ctl.second_pick;
+        p.set(Some(index));
+        let mut m = ctl.menu;
+        m.set(None);
+    };
+    rsx! {
+        div { class: "lm-player-menu lm-glass", role: "dialog", "aria-label": "{title}",
+            h2 { "{title}" }
+            Focusable { id: "player-second-off", group: "player-menu".to_string(), class: "lm-menu-item", role: "menuitemradio", current: now.is_none(),
+                onactivate: move |_| pick(None),
+                "{t(\"player.subtitles_off\")}"
+            }
+            for s in second_choices(&prepared, (ctl.subtitle)()) {
+                Focusable { key: "{s.index}", id: format!("player-second-{}", s.index), group: "player-menu".to_string(), class: "lm-menu-item", role: "menuitemradio",
+                    current: now == Some(s.index),
+                    label: menu_name(&s, now == Some(s.index) && (ctl.second_loading)()).line(),
+                    onactivate: move |_| pick(Some(s.index)),
+                    TrackLines { named: menu_name(&s, now == Some(s.index) && (ctl.second_loading)()) }
+                }
+            }
+        }
+    }
+}
+
+/// Moves subtitles that come too early or too late. The panel stays open, so
+/// the lines can be watched while pressing.
+#[component]
+fn SubtitleTiming() -> Element {
+    let ctl = use_context::<Ctl>();
+    let delay = (ctl.sub_delay)();
+    let seconds = crate::i18n::decimal(delay.abs(), 0, 2);
+    let now = if delay == 0.0 {
+        t("player.sub_delay.none").to_string()
+    } else if delay > 0.0 {
+        t("player.sub_delay.later").replace("{n}", &seconds)
+    } else {
+        t("player.sub_delay.earlier").replace("{n}", &seconds)
+    };
+    let step = move |later: bool| {
+        let mut d = ctl.sub_delay;
+        let next = super::ctl::step_sub_delay(*d.peek(), later);
+        d.set(next);
+        ctl.poke();
+    };
+    rsx! {
+        div { class: "lm-sub-timing", role: "group", "aria-label": "{t(\"player.sub_delay\")}",
+            span { class: "lm-sub-timing-name", "{t(\"player.sub_delay\")}" }
+            Focusable { id: "player-sub-earlier", group: "player-menu".to_string(), class: "lm-icon-button", label: t("player.sub_delay.less").to_string(),
+                onactivate: move |_| step(false),
+                IconView { icon: Icon::Minus }
+            }
+            span { class: "lm-sub-timing-now", role: "status", "{now}" }
+            Focusable { id: "player-sub-later", group: "player-menu".to_string(), class: "lm-icon-button", label: t("player.sub_delay.more").to_string(),
+                onactivate: move |_| step(true),
+                IconView { icon: Icon::Plus }
+            }
+        }
+    }
+}
+
+/// The sleep timer's choices.
+#[component]
+fn SleepPanel(live: bool, episode: bool) -> Element {
+    let ctl = use_context::<Ctl>();
+    let now = (ctl.viewing.sleep)();
+    let pick = move |to: Sleep| {
+        ctl.set_sleep(to);
+        let mut m = ctl.menu;
+        m.set(None);
+    };
+    let end = if episode {
+        t("player.sleep.end_episode")
+    } else {
+        t("player.sleep.end_film")
+    };
+    rsx! {
+        div { class: "lm-player-menu lm-glass", role: "dialog", "aria-label": "{t(\"player.sleep\")}",
+            h2 { "{t(\"player.sleep\")}" }
+            Focusable { id: "player-sleep-off", group: "player-menu".to_string(), class: "lm-menu-item", role: "menuitemradio", current: now == Sleep::Off,
+                onactivate: move |_| pick(Sleep::Off),
+                "{t(\"player.sleep.off\")}"
+            }
+            for m in SLEEP_MINUTES {
+                Focusable { key: "{m}", id: format!("player-sleep-{m}"), group: "player-menu".to_string(), class: "lm-menu-item", role: "menuitemradio",
+                    current: matches!(now, Sleep::At { minutes, .. } if minutes == m),
+                    onactivate: move |_| pick(Sleep::minutes(m, crate::time::now_ms())),
+                    {t("player.sleep.minutes").replace("{n}", &m.to_string())}
+                }
+            }
+            if !live {
+                Focusable { id: "player-sleep-end", group: "player-menu".to_string(), class: "lm-menu-item", role: "menuitemradio", current: now == Sleep::EndOfTitle,
+                    onactivate: move |_| pick(Sleep::EndOfTitle),
+                    "{end}"
+                }
+            }
+        }
+    }
+}
+
+/// After several episodes with nobody touching anything: go on or stop. The
+/// place is saved either way, and nothing plays until someone answers.
+#[component]
+pub fn StillWatching(played: u32, onstay: EventHandler<()>, onstop: EventHandler<()>) -> Element {
+    use_initial_focus("player-still-go");
+    let text = t("player.still_text").replace("{n}", &played.to_string());
+    rsx! {
+        div { class: "lm-player-status",
+            div { class: "lm-form lm-glass lm-player-problem", role: "alertdialog", "aria-label": "{t(\"player.still_title\")}",
+                h2 { "{t(\"player.still_title\")}" }
+                p { "{text}" }
+                div { class: "lm-form-actions",
+                    Button { id: "player-still-go", label: t("player.still_go").to_string(), primary: true, onactivate: move |_| onstay.call(()) }
+                    Button { id: "player-still-stop", label: t("player.still_stop").to_string(), onactivate: move |_| onstop.call(()) }
+                }
             }
         }
     }
@@ -558,26 +777,42 @@ fn TrackItem(
 ) -> Element {
     let ctl = use_context::<Ctl>();
     let index = stream.index;
-    let label = stream.label();
-    let mut detail = Vec::new();
-    if stream.is_forced {
-        detail.push(t("player.track_forced"));
-    }
-    if stream.is_external {
-        detail.push(t("player.track_external"));
-    }
-    if selected && kind == StreamKind::Subtitle && (ctl.subs_loading)() {
-        detail.push(t("player.subtitles_loading_short"));
-    }
-    let detail = detail.join(" · ");
+    let loading = selected && kind == StreamKind::Subtitle && (ctl.subs_loading)();
+    let named = menu_name(&stream, loading);
     rsx! {
         Focusable { id: format!("player-track-{index}"), group: "player-menu".to_string(), class: "lm-menu-item", role: "menuitemradio", current: selected,
-            label: label.clone(),
+            label: named.line(),
             onactivate: move |_| {
                 if kind == StreamKind::Audio { ctl.set_audio(index) } else { ctl.set_subtitle(Some(index)) }
                 onpick.call(());
             },
-            span { "{label}" }
+            TrackLines { named }
+        }
+    }
+}
+
+/// What a track is called in a menu, with the marks the menus word themselves.
+fn menu_name(stream: &MediaStream, loading: bool) -> TrackName {
+    let mut named = stream.track_name();
+    for (is, key) in [
+        (stream.is_forced, "player.track_forced"),
+        (stream.is_external, "player.track_external"),
+        (loading, "player.subtitles_loading_short"),
+    ] {
+        if is {
+            named.detail.push(t(key).to_string());
+        }
+    }
+    named
+}
+
+/// A track in a menu: the language, and the rest smaller under it.
+#[component]
+fn TrackLines(named: TrackName) -> Element {
+    let detail = named.detail.join(" · ");
+    rsx! {
+        span { class: "lm-menu-track",
+            span { class: "lm-menu-lang", "{named.name}" }
             if !detail.is_empty() { span { class: "lm-menu-detail", "{detail}" } }
         }
     }
@@ -587,11 +822,19 @@ fn TrackItem(
 #[component]
 fn InfoPanel(prepared: Prepared) -> Element {
     let ctl = use_context::<Ctl>();
+    let mut keep = ctl.viewing.stats;
     rsx! {
         div { class: "lm-player-menu lm-player-info lm-glass", role: "dialog", "aria-label": "{t(\"player.info\")}",
             h2 { "{t(\"player.info\")}" }
-            InfoFacts { prepared }
+            // At the top, where the panel opens: with a remote only the choices can
+            // be reached, and opening at the bottom would hide the first rows.
+            Focusable { id: "player-info-keep", group: "player-menu".to_string(), class: "lm-menu-item", role: "menuitemcheckbox", current: keep(),
+                onactivate: move |_| { let on = *keep.peek(); keep.set(!on); },
+                "{t(\"player.stats.keep\")}"
+            }
             // A focusable anchor so the remote can reach and close the panel.
+            InfoFacts { prepared }
+            dl { super::stats::LiveStats {} }
             Focusable { id: "player-info-close", group: "player-menu".to_string(), class: "lm-menu-item", label: t("player.back").to_string(),
                 onactivate: move |_| { let mut m = ctl.menu; m.set(None); },
                 "{t(\"player.back\")}"
@@ -606,8 +849,6 @@ fn InfoPanel(prepared: Prepared) -> Element {
 #[component]
 fn InfoFacts(prepared: Prepared) -> Element {
     let p = &prepared;
-    let video = p.source.video().cloned();
-    let audio = p.audio.and_then(|i| p.source.stream(i)).cloned();
     let mut facts: Vec<(String, String)> = vec![(
         t("player.fact_delivery").to_string(),
         t(rung_key(p.plan.rung)).to_string(),
@@ -616,38 +857,11 @@ fn InfoFacts(prepared: Prepared) -> Element {
         t("player.fact_container").to_string(),
         container_label(&p.source.container),
     ));
-    if let Some(v) = video {
-        let res = match (v.width, v.height) {
-            (Some(w), Some(h)) => format!(" · {w}×{h}"),
-            _ => String::new(),
-        };
-        let depth = v
-            .bit_depth
-            .map(|b| format!(" · {b}-bit"))
-            .unwrap_or_default();
-        facts.push((
-            t("player.fact_video").to_string(),
-            format!(
-                "{}{res}{depth} · {}",
-                v.codec.to_uppercase(),
-                range_label(v.range)
-            ),
-        ));
-    }
-    if let Some(a) = audio {
-        let ch = a.channels.map(|c| format!(" · {c} ch")).unwrap_or_default();
-        facts.push((
-            t("player.fact_audio").to_string(),
-            format!("{}{ch}", a.codec.to_uppercase()),
-        ));
-    }
-    if let Some(b) = p.source.bitrate {
+    // Some servers answer 0 for "not known".
+    if let Some(b) = p.source.bitrate.filter(|b| *b >= 50_000) {
         facts.push((
             t("player.fact_bitrate").to_string(),
-            format!(
-                "{} Mbps",
-                crate::i18n::decimal(b as f64 / 1_000_000.0, 1, 1)
-            ),
+            super::stats::bitrate_label(b),
         ));
     }
     rsx! {
@@ -655,6 +869,7 @@ fn InfoFacts(prepared: Prepared) -> Element {
             for (k, v) in facts {
                 div { key: "{k}", class: "lm-info-row", dt { "{k}" } dd { "{v}" } }
             }
+            super::stats::Tracks { prepared: prepared.clone(), brief: false }
         }
         if !p.plan.reasons.is_empty() {
             p { class: "lm-info-why", "{t(\"player.info_why\")}" }
@@ -674,13 +889,13 @@ fn container_label(c: &str) -> String {
     }
 }
 
-fn range_label(r: lumara_core::playback::VideoRange) -> &'static str {
+pub(super) fn range_label(r: lumara_core::playback::VideoRange) -> &'static str {
     use lumara_core::playback::VideoRange;
     match r {
         VideoRange::Sdr => "SDR",
         VideoRange::Hdr10 => "HDR10",
         VideoRange::Hlg => "HLG",
-        VideoRange::DolbyVision => "Dolby Vision",
+        VideoRange::DolbyVision | VideoRange::DolbyVisionOnly => "Dolby Vision",
     }
 }
 
@@ -809,9 +1024,7 @@ pub fn PauseScreen(prepared: Prepared, remaining: f64) -> Element {
         div { class: "lm-pause-screen", role: "status", "aria-live": "polite",
             div { class: "lm-pause-body",
                 p { class: "lm-pause-kicker", "{t(\"player.paused_kicker\")}" }
-                if let Some(l) = logo {
-                    img { class: "lm-pause-logo", src: "{l}", alt: "{title}" }
-                } else {
+                crate::media::TitleLogo { src: logo, class: "lm-pause-logo", title: title.clone(),
                     h1 { class: "lm-pause-title", "{title}" }
                 }
                 if let Some(s) = subtitle { p { class: "lm-pause-sub", "{s}" } }
@@ -825,6 +1038,32 @@ pub fn PauseScreen(prepared: Prepared, remaining: f64) -> Element {
                     span { class: "lm-pause-how", "{how.join(\" \u{00b7} \")}" }
                 }
             }
+        }
+    }
+}
+
+/// The title's own artwork while it's being opened: a TV needs a few seconds
+/// before the first picture, and a black screen says nothing about what's
+/// coming. Decoration only, so screen readers skip it (the cover is hidden).
+#[component]
+pub fn OpeningArt(item: MediaItem) -> Element {
+    let mut seen = use_signal(|| false);
+    // Not the episode's own still: that can give the story away.
+    let back = item
+        .backdrop
+        .as_ref()
+        .and_then(crate::media::full_width_url)
+        .filter(|_| item.kind != ItemKind::Track);
+    let (_, _, logo) = hero_images(&item);
+    let Some(back) = back else {
+        return rsx! {};
+    };
+    rsx! {
+        div { class: "lm-opening-art", "data-seen": "{seen}",
+            img { class: "lm-opening-back", src: "{back}", alt: "", decoding: "async", draggable: "false",
+                onload: move |_| seen.set(true),
+            }
+            crate::media::TitleLogo { src: logo, class: "lm-opening-logo", title: String::new() }
         }
     }
 }

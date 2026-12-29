@@ -5,7 +5,9 @@
 //! dropping a field never breaks parsing. Checked against the 12.2.0 OpenAPI
 //! spec: <https://api.jellyfin.org/openapi/jellyfin-openapi-stable.json>
 
-use std::collections::HashMap;
+// BTreeMap, not HashMap: std's hash works in 64 bits, which the JavaScript build
+// for older TVs has to emulate, and maps this small don't need hashing.
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -134,7 +136,7 @@ pub struct BaseItemPerson {
     #[serde(rename = "Type")]
     pub kind: Option<String>,
     pub primary_image_tag: Option<String>,
-    pub image_blur_hashes: HashMap<String, HashMap<String, Option<String>>>,
+    pub image_blur_hashes: BTreeMap<String, BTreeMap<String, Option<String>>>,
 }
 
 /// The main item type.
@@ -154,11 +156,12 @@ pub struct BaseItemDto {
     pub critic_rating: Option<f32>,
     pub run_time_ticks: Option<i64>,
     pub genres: Vec<String>,
-    pub image_tags: HashMap<String, String>,
+    pub image_tags: BTreeMap<String, String>,
     pub backdrop_image_tags: Vec<String>,
     /// image type → (tag → blurhash)
-    pub image_blur_hashes: HashMap<String, HashMap<String, Option<String>>>,
+    pub image_blur_hashes: BTreeMap<String, BTreeMap<String, Option<String>>>,
     pub series_id: Option<String>,
+    pub season_id: Option<String>,
     pub series_name: Option<String>,
     pub series_primary_image_tag: Option<String>,
     pub chapters: Vec<ChapterDto>,
@@ -176,7 +179,7 @@ pub struct BaseItemDto {
     pub parent_thumb_item_id: Option<String>,
     pub parent_thumb_image_tag: Option<String>,
     pub user_data: Option<UserItemDataDto>,
-    pub provider_ids: HashMap<String, String>,
+    pub provider_ids: BTreeMap<String, String>,
     pub premiere_date: Option<String>,
     pub end_date: Option<String>,
     pub production_locations: Vec<String>,
@@ -195,7 +198,7 @@ pub struct BaseItemDto {
     pub width: Option<u32>,
     pub height: Option<u32>,
     /// media source id → (width → trickplay info). Only with `fields=Trickplay`.
-    pub trickplay: HashMap<String, HashMap<String, TrickplayInfoDto>>,
+    pub trickplay: BTreeMap<String, BTreeMap<String, TrickplayInfoDto>>,
 }
 
 // --- Playback -----------------------------------------------------------------
@@ -282,6 +285,7 @@ pub struct MediaStreamDto {
     pub title: Option<String>,
     pub display_title: Option<String>,
     pub channels: Option<u32>,
+    pub bit_rate: Option<u64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub bit_depth: Option<u32>,

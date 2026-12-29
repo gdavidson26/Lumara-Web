@@ -90,6 +90,8 @@ pub async fn load_fonts(
 pub fn StyledOverlay(
     track: ReadSignal<Option<Rc<Track>>>,
     video: ReadSignal<Option<Video>>,
+    /// Seconds to show them later (negative = earlier).
+    delay: ReadSignal<f64>,
     /// The video's own size, to place subtitles on the picture rather than
     /// the letterbox bars (0 when unknown).
     video_w: f64,
@@ -125,7 +127,7 @@ pub fn StyledOverlay(
                 last = None;
                 continue;
             };
-            let t = video.peek().as_ref().map_or(0.0, |v| v.position());
+            let t = video.peek().as_ref().map_or(0.0, |v| v.position()) - *delay.peek();
             let size = *area.peek();
             // Paused, same size, same track: nothing can have changed.
             let filled = *fill.peek();

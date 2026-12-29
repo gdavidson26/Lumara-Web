@@ -46,8 +46,12 @@ pub enum VideoRange {
     Hdr10,
     /// Hybrid log-gamma (broadcast HDR).
     Hlg,
-    /// Dolby Vision (any profile).
+    /// Dolby Vision with a picture other screens can show too (HDR10, HLG or
+    /// SDR).
     DolbyVision,
+    /// Dolby Vision only (profile 5, common in streaming copies): green and
+    /// purple on anything that doesn't decode Dolby Vision.
+    DolbyVisionOnly,
 }
 
 /// One stream inside a media file.
@@ -63,8 +67,16 @@ pub struct MediaStream {
     pub language: Option<String>,
     /// Human label from the server, e.g. "English - AAC - Stereo".
     pub display_title: String,
+    /// The title the file itself gives the track ("Commentary"), which the
+    /// server puts first in `display_title`.
+    #[serde(default)]
+    pub title: Option<String>,
     /// Audio channels.
     pub channels: Option<u32>,
+    /// This stream's own bitrate in bits per second. Often missing or only
+    /// the server's estimate.
+    #[serde(default)]
+    pub bitrate: Option<u64>,
     /// Video width in pixels.
     pub width: Option<u32>,
     /// Video height in pixels.
@@ -90,17 +102,25 @@ pub struct MediaStream {
     pub delivery_url: Option<String>,
 }
 
-impl MediaStream {
-    /// Short label for track menus, falling back to language and codec.
-    pub fn label(&self) -> String {
-        if !self.display_title.is_empty() {
-            return self.display_title.clone();
-        }
-        match &self.language {
-            Some(l) => format!("{l} ({})", self.codec.to_uppercase()),
-            None => self.codec.to_uppercase(),
-        }
-    }
+/// What the server says it's converting for this device right now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Conversion {
+    /// The picture is passed on as it is in the file.
+    pub video_copied: bool,
+    /// The sound is passed on as it is in the file.
+    pub audio_copied: bool,
+    /// The picture's codec in the stream, in ffmpeg terms.
+    pub video_codec: Option<String>,
+    /// The sound's codec in the stream, in ffmpeg terms.
+    pub audio_codec: Option<String>,
+    /// The most the whole stream may use, in bits per second.
+    pub bitrate: Option<u64>,
+    /// Speakers in the stream.
+    pub audio_channels: Option<u32>,
+    /// Width of the picture in the stream.
+    pub width: Option<u32>,
+    /// Height of the picture in the stream.
+    pub height: Option<u32>,
 }
 
 /// One playable version of an item (a movie can have several files).
@@ -439,6 +459,9 @@ pub struct CodecProfile {
     /// "Video", "VideoAudio" or "Audio".
     #[serde(rename = "Type")]
     pub kind: String,
+    /// Containers the rule is limited to, comma separated. `None` = all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
     /// The codec(s) the rule applies to.
     pub codec: String,
     /// All must hold for direct play.

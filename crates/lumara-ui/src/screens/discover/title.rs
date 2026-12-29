@@ -4,15 +4,17 @@
 //! report a problem. Library titles link to their library page.
 
 use dioxus::prelude::*;
-use lumara_core::requests::{DiscoverPage, RequestStatus, TitleDetails};
+use lumara_core::requests::{DiscoverPage, RequestInfo, RequestStatus, TitleDetails};
+use lumara_integrations::RequestAction;
 
 use crate::app::{FocusWhenReady, Route};
 use crate::components::{Button, IconButton, Row};
 use crate::focus::Focusable;
 use crate::i18n::t;
 use crate::icons::Icon;
-use crate::media::{Artwork, use_backdrop};
+use crate::media::{Artwork, device_blurred, use_backdrop};
 use crate::requests::cards::{DiscoverCard, keep};
+use crate::requests::end_request::EndRequest;
 use crate::requests::report::{ReportDialog, ReportTarget};
 use crate::requests::request_dialog::RequestDialog;
 use crate::requests::{WatchTarget, asset, gateway, status_label, use_requests};
@@ -47,14 +49,22 @@ fn TitleScreen(media: String, tmdb: u64) -> Element {
     let mut backdrop = use_backdrop();
     let nav = navigator();
     let mt = media.clone();
+    let mut shown = use_signal(|| None::<TitleDetails>);
     let details = use_resource(move || {
         let mt = mt.clone();
         // Reload after a request, approval or watchlist change.
         let _ = requests.revision.read();
-        async move { gateway(&conn.server()?).title(&mt, tmdb).await.ok() }
+        async move {
+            let fresh = gateway(&conn.server()?).title(&mt, tmdb).await.ok();
+            // One reload that fails doesn't take away a page that's there.
+            fresh.or_else(|| shown.peek().clone())
+        }
     });
+    use_effect(move || shown.set(details.read().clone().flatten()));
     let mut open = use_signal(|| Open::None);
     let mut busy = use_signal(|| false);
+    // The request being declined or withdrawn, while that is asked about.
+    let mut ending = use_signal(|| None::<(RequestInfo, RequestAction)>);
 
     let Some(loaded) = details.read().clone() else {
         return rsx! { crate::fault::screens::Loading { } };
@@ -67,8 +77,9 @@ fn TitleScreen(media: String, tmdb: u64) -> Element {
         .as_ref()
         .and_then(|s| asset(s, d.item.backdrop.as_deref()));
     // Set or cleared: a title without art doesn't keep the previous picture.
-    if *backdrop.url.peek() != back {
-        backdrop.url.set(back.clone());
+    let tint = device_blurred(back.clone());
+    if *backdrop.url.peek() != tint {
+        backdrop.url.set(tint);
     }
     let features = requests.features.read().clone();
     let meta = meta_line(&d);
@@ -103,7 +114,7 @@ fn TitleScreen(media: String, tmdb: u64) -> Element {
         .find(|r| r.mine && r.can_cancel && r.status == RequestStatus::Pending)
         .cloned();
     let decide = d.requests.iter().find(|r| r.can_approve).cloned();
-    let mut act = move |id: u64, action: lumara_integrations::RequestAction| {
+    let mut act = move |id: u64, action: RequestAction| {
         if *busy.peek() {
             return;
         }
@@ -121,6 +132,12 @@ fn TitleScreen(media: String, tmdb: u64) -> Element {
         });
     };
     let primary_request = d.can_request && in_library.is_none();
+    // The watchlist button when there's nothing to open or ask for.
+    let first = if in_library.is_some() || d.can_request {
+        "title-primary"
+    } else {
+        "title-watch"
+    };
     let report_target = ReportTarget::Title {
         media_type: d.item.media_type.clone(),
         tmdb_id: d.item.tmdb_id,
@@ -153,7 +170,7 @@ fn TitleScreen(media: String, tmdb: u64) -> Element {
     );
 
     rsx! {
-        FocusWhenReady { id: "title-primary".to_string() }
+        FocusWhenReady { id: first.to_string() }
         section { class: "lm-details",
             div { class: "lm-details-banner",
                 Artwork { src: back, blurhash: None, aspect: 16.0 / 9.0, alt: String::new(), class: "lm-spotlight-art".to_string() }
@@ -185,17 +202,17 @@ fn TitleScreen(media: String, tmdb: u64) -> Element {
                     }
                     if let Some(r) = decide.clone() {
                         Button { id: "title-approve", group: crate::focus::ACTIONS.to_string(), label: t("requests.approve").to_string(), disabled: busy(),
-                            onactivate: move |_| act(r.id, lumara_integrations::RequestAction::Approve) }
+                            onactivate: move |_| act(r.id, RequestAction::Approve) }
                     }
                     if let Some(r) = decide.clone() {
                         Button { id: "title-decline", group: crate::focus::ACTIONS.to_string(), label: t("requests.decline").to_string(), disabled: busy(),
-                            onactivate: move |_| act(r.id, lumara_integrations::RequestAction::Decline) }
+                            onactivate: move |_| ending.set(Some((r.clone(), RequestAction::Decline))) }
                     }
                     if let Some(r) = mine.clone().filter(|_| decide.is_none()) {
                         Button { id: "title-withdraw", group: crate::focus::ACTIONS.to_string(), label: t("requests.withdraw").to_string(), disabled: busy(),
-                            onactivate: move |_| act(r.id, lumara_integrations::RequestAction::Cancel) }
+                            onactivate: move |_| ending.set(Some((r.clone(), RequestAction::Cancel))) }
                     }
-                    IconButton { id: if in_library.is_none() && !d.can_request { "title-primary".to_string() } else { "title-watch".to_string() }, group: crate::focus::ACTIONS.to_string(),
+                    IconButton { id: "title-watch", group: crate::focus::ACTIONS.to_string(),
                         icon: if watching { Icon::Check } else { Icon::Plus },
                         label: t(if watching { "requests.watchlist.remove" } else { "requests.watchlist.add" }).to_string(),
                         pressed: watching, onactivate: toggle_watch }
@@ -216,6 +233,9 @@ fn TitleScreen(media: String, tmdb: u64) -> Element {
             Open::Request4k => rsx! { RequestDialog { details: d.clone(), is4k: true, onclose: move |_| open.set(Open::None) } },
             Open::Report => rsx! { ReportDialog { target: report_target.clone(), onclose: move |_| open.set(Open::None) } },
             Open::None => rsx! {},
+        }
+        if let Some((r, action)) = ending() {
+            EndRequest { scope: "title-end", request: r.clone(), action, onconfirm: move |_| act(r.id, action), onclose: move |_| ending.set(None) }
         }
     }
 }

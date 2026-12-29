@@ -15,23 +15,32 @@
 //! Decoded placeholders are cached per hash, so scrolling back through a row
 //! costs nothing.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 
 /// Width buckets in physical pixels. Requests snap up to the next bucket.
 /// 2560 and 3840 are for full-width art on 1440p and 4K screens (or 2x ones).
 const BUCKETS: [u32; 11] = [120, 180, 240, 320, 400, 540, 720, 1080, 1920, 2560, 3840];
 
 thread_local! {
-    static PLACEHOLDERS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    static PLACEHOLDERS: RefCell<BTreeMap<String, String>> =
+        const { RefCell::new(BTreeMap::new()) };
+    /// The screen as last measured, and when (see [`Screen::current`]).
+    static SCREEN: Cell<Option<(f64, Screen)>> = const { Cell::new(None) };
 }
+
+/// How long a measured screen is good for, in milliseconds. A row of posters
+/// asks 20 times in a moment, and reading the text size makes the browser work
+/// out its styles again each time.
+const SCREEN_KEPT_MS: f64 = 1000.0;
 
 /// Device facts needed to size images.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Screen {
     /// CSS pixels across the viewport.
     pub width_css: f64,
-    /// Physical pixels per CSS pixel.
+    /// Pixels really drawn per CSS pixel, see
+    /// [`lumara_platform::perf::drawn_pixel_ratio`].
     pub pixel_ratio: f64,
     /// The root font size the browser computed (CSS px per rem), when known.
     /// It already includes the text-size setting and the form factor.
@@ -39,8 +48,20 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// Reads the current screen (web), or assumes a 1080p TV natively.
+    /// The current screen (web), at most a second old, or a 1080p TV natively.
     pub fn current() -> Self {
+        let now = crate::time::now_ms();
+        match SCREEN.get() {
+            Some((at, screen)) if (0.0..SCREEN_KEPT_MS).contains(&(now - at)) => screen,
+            _ => {
+                let screen = Self::measure();
+                SCREEN.set(Some((now, screen)));
+                screen
+            }
+        }
+    }
+
+    fn measure() -> Self {
         #[cfg(target_arch = "wasm32")]
         {
             if let Some(w) = web_sys::window() {
@@ -58,7 +79,7 @@ impl Screen {
                     .filter(|px| *px > 0.0);
                 return Self {
                     width_css: width,
-                    pixel_ratio: w.device_pixel_ratio().max(1.0),
+                    pixel_ratio: lumara_platform::perf::drawn_pixel_ratio(&w),
                     rem_css,
                 };
             }
@@ -77,17 +98,23 @@ impl Screen {
     }
 }
 
+/// How much a card grows while it has focus, at most (`--lm-focus-scale`). Its
+/// picture is the one being looked at, so it has the pixels for that size.
+const FOCUS_SCALE: f64 = 1.07;
+
 /// Physical width to request for an element `width_rem` wide.
 pub fn request_width(width_rem: f64, screen: Screen, text_scale: f64) -> u32 {
-    bucket((width_rem * screen.rem_px(text_scale) * screen.pixel_ratio).ceil() as u32)
+    bucket((width_rem * screen.rem_px(text_scale) * screen.pixel_ratio * FOCUS_SCALE).ceil() as u32)
 }
 
 /// Physical width to request for art that spans the whole screen (hero and
 /// title-page backdrops): the viewport times the pixel ratio. Sizing these in
 /// rem undershoots wide monitors (1440p, 4K at 100%), where the backdrop is
 /// drawn 2-3x wider than a rem-based request, and overshoots phones.
-pub fn full_width_request(screen: Screen) -> u32 {
-    bucket((screen.width_css * screen.pixel_ratio).ceil() as u32)
+/// `zoom` is how much the art grows while it's on screen (1.1 for the slow
+/// drift of the cinematic motion tiers).
+pub fn full_width_request(screen: Screen, zoom: f64) -> u32 {
+    bucket((screen.width_css * screen.pixel_ratio * zoom).ceil() as u32)
 }
 
 fn bucket(px: u32) -> u32 {
@@ -112,8 +139,8 @@ pub fn placeholder_data_url(hash: &str, aspect: f64) -> Option<String> {
     } else {
         ((24.0 * aspect).round().max(4.0) as u32, 24u32)
     };
-    let rgba = blurhash::decode(hash, w, h, 1.0).ok()?;
-    let url = format!("data:image/bmp;base64,{}", base64(&bmp(w, h, &rgba)));
+    let rgb = crate::blur::decode(hash, w as usize, h as usize)?;
+    let url = format!("data:image/bmp;base64,{}", base64(&bmp(w, h, &rgb)));
     PLACEHOLDERS.with(|c| {
         let mut c = c.borrow_mut();
         // Keep memory bounded on TVs: a simple wipe is enough at this size.
@@ -125,9 +152,9 @@ pub fn placeholder_data_url(hash: &str, aspect: f64) -> Option<String> {
     Some(url)
 }
 
-/// Encodes RGBA pixels as a 24-bit bottom-up BMP (supported by every browser,
+/// Encodes RGB pixels as a 24-bit bottom-up BMP (supported by every browser,
 /// trivial to write, no compression library needed for a few hundred bytes).
-fn bmp(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+fn bmp(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     let row = (w * 3).div_ceil(4) * 4;
     let size = 54 + row * h;
     let mut out = Vec::with_capacity(size as usize);
@@ -144,11 +171,11 @@ fn bmp(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     for y in (0..h).rev() {
         let start = out.len();
         for x in 0..w {
-            let i = ((y * w + x) * 4) as usize;
+            let i = ((y * w + x) * 3) as usize;
             let (r, g, b) = (
-                rgba.get(i).copied().unwrap_or(0),
-                rgba.get(i + 1).copied().unwrap_or(0),
-                rgba.get(i + 2).copied().unwrap_or(0),
+                rgb.get(i).copied().unwrap_or(0),
+                rgb.get(i + 1).copied().unwrap_or(0),
+                rgb.get(i + 2).copied().unwrap_or(0),
             );
             out.extend_from_slice(&[b, g, r]);
         }
@@ -190,12 +217,21 @@ mod tests {
     #[test]
     fn full_width_art_follows_the_screen() {
         let at = |w: f64, r: f64| {
-            full_width_request(Screen {
-                width_css: w,
-                pixel_ratio: r,
-                rem_css: Some(24.0),
-            })
+            full_width_request(
+                Screen {
+                    width_css: w,
+                    pixel_ratio: r,
+                    rem_css: Some(24.0),
+                },
+                1.0,
+            )
         };
+        let drifting = Screen {
+            width_css: 1920.0,
+            pixel_ratio: 1.0,
+            rem_css: Some(24.0),
+        };
+        assert_eq!(full_width_request(drifting, 1.1), 2560);
         assert_eq!(at(1920.0, 1.0), 1920); // 1080p TV or desktop
         assert_eq!(at(2560.0, 1.0), 2560); // 1440p monitor at 100%
         assert_eq!(at(3840.0, 1.0), 3840); // 4K monitor at 100%

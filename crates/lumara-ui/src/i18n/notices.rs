@@ -13,6 +13,20 @@ pub(super) const EN: &[(&str, &str)] = &[
         "notices.none_help",
         "New titles, changes to your requests and messages from your server show up here while Lumara is open. Choose which in Settings > Notifications.",
     ),
+    ("notices.updated", "Lumara was updated to {v}"),
+    (
+        "notices.updated_build",
+        "Lumara was updated to test build {n}",
+    ),
+    (
+        "notices.updated_test",
+        "Lumara was updated to a new test build",
+    ),
+    (
+        "notices.update_available",
+        "Lumara Companion {v} is available",
+    ),
+    ("notices.app_update", "Lumara {v} is available"),
     ("notices.new_title", "New: {title}"),
     ("notices.new_episode", "New episode of {show}"),
     ("notices.new_episodes", "{n} new episodes of {show}"),
@@ -47,6 +61,11 @@ pub(super) const EN: &[(&str, &str)] = &[
     (
         "settings.notifications.messages.help",
         "Shows messages an admin sends and maintenance notices.",
+    ),
+    ("settings.notifications.updates", "Lumara updates"),
+    (
+        "settings.notifications.updates.help",
+        "Says when Lumara was updated, and opens the patch notes. Newer versions show up here too if Settings > About checks for them.",
     ),
     ("settings.notifications.admin", "Admin alerts"),
     (

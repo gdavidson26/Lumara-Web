@@ -15,15 +15,17 @@
 //!   likes, so it tells the server nothing about their taste; all scoring
 //!   happens here, in `lumara-taste`.
 //!
-//! The rows themselves are computed on demand and cached until the profile,
-//! the candidates or the part of the day change (see [`Taste::rows`]).
+//! The rows themselves are made in the background, in short steps, and stay up
+//! until the profile, the candidates or the part of the day change (see
+//! [`Taste::ensure_rows`]).
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use dioxus::prelude::*;
+use futures_util::StreamExt;
 use lumara_core::model::{ItemKind, ItemQuery, MediaItem, SortOrder};
-use lumara_taste::{EventKind, Profile, Rows, Title};
+use lumara_taste::{Candidates, Daypart, EventKind, Profile, Rows, RowsBuilder, Title};
 
 use crate::session::{Account, Connection, Server};
 use crate::state::AppState;
@@ -35,6 +37,85 @@ const KEY_PREFIX: &str = "taste.";
 /// whole; a big library gets a fresh random sample each session.
 const POOL_SIZE: u32 = 500;
 
+/// Candidates fetched at a time on a TV. Reading an answer can't be
+/// interrupted: all 500 at once froze Home (and its banner) for over 20 s on a
+/// 2020 LG TV, and 24 still took it up to 0.16 s.
+const TV_PAGE: u32 = 12;
+
+/// Pages asked for at once. The server needs longer for one than the TV does
+/// to read it, so one at a time is mostly waiting.
+const PAGES_AT_ONCE: usize = 3;
+
+/// The rest after reading each page, for drawing and the remote's buttons.
+const PAGE_REST: Duration = Duration::from_millis(60);
+
+/// The rest between two steps of making the rows, on a TV.
+const STEP_REST: Duration = Duration::from_millis(40);
+
+/// Where the pages after the first start, in the order to fetch them, for a
+/// library of `total` titles. A library bigger than the pool gets a different
+/// selection of pages each time (`seed`).
+fn later_pages(total: u32, page: u32, seed: u64) -> Vec<u32> {
+    let mut starts: Vec<u32> = (page..total).step_by(page.max(1) as usize).collect();
+    let room = (POOL_SIZE.saturating_sub(page)).div_ceil(page.max(1)) as usize;
+    if starts.len() > room {
+        crate::queue::shuffle_in_place(&mut starts, seed);
+        starts.truncate(room);
+    }
+    starts
+}
+
+/// The candidates: unwatched films and shows, nothing about the person. Stops
+/// asking for more once `wanted` says no (the person signed out or switched).
+async fn fetch_pool(server: &Server, tv: bool, wanted: impl Fn() -> bool) -> Found {
+    let query = |sort, start, limit| ItemQuery {
+        kinds: vec![ItemKind::Movie, ItemKind::Series],
+        played: Some(false),
+        sort,
+        start,
+        limit,
+        taste_fields: true,
+        ..Default::default()
+    };
+    let mut items = Vec::new();
+    let mut candidates = Candidates::default();
+    let mut keep = |page: Vec<MediaItem>| {
+        candidates.add(&page);
+        items.extend(page);
+    };
+    if tv {
+        // Pages need an order that stays the same between requests.
+        let first = server.items(&query(SortOrder::Title, 0, TV_PAGE)).await;
+        // Jellyfin always says how many there are; without it, one page will do.
+        let total = first.as_ref().ok().and_then(|p| p.total).unwrap_or(0);
+        keep(first.map(|p| p.items).unwrap_or_default());
+        let starts = later_pages(total, TV_PAGE, crate::queue::seed());
+        let asked = starts.into_iter().map(|start| {
+            let query = query(SortOrder::Title, start, TV_PAGE);
+            async move { server.items(&query).await }
+        });
+        // Hands over one page at a time even when several have arrived, so
+        // there's a rest between reading any two.
+        let mut pages = futures_util::stream::iter(asked).buffer_unordered(PAGES_AT_ONCE);
+        crate::time::sleep(PAGE_REST).await;
+        // What's there already is still worth scoring if one fails.
+        while let Some(Ok(page)) = pages.next().await {
+            keep(page.items);
+            crate::time::sleep(PAGE_REST).await;
+            if !wanted() {
+                break;
+            }
+        }
+    } else {
+        let all = server.items(&query(SortOrder::Random, 0, POOL_SIZE)).await;
+        keep(all.map(|p| p.items).unwrap_or_default());
+    }
+    Found {
+        items,
+        candidates: Rc::new(candidates),
+    }
+}
+
 /// Seconds on a details page before it counts as interest.
 pub const DWELL_SECONDS: u64 = 12;
 
@@ -43,22 +124,30 @@ fn storage_key(account: &Account) -> String {
 }
 
 /// Candidate pool state.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 enum Pool {
     /// Not asked for yet (or reset by an account switch).
     Idle,
     /// Request in flight.
     Loading,
     /// The pool (possibly empty).
-    Ready(Rc<Vec<MediaItem>>),
+    Ready(Rc<Found>),
 }
 
-/// Cached rows and what they were computed from.
-struct Cached {
+/// What a finished fetch found: the items for the cards, and the same titles
+/// prepared for scoring.
+#[derive(Default)]
+struct Found {
+    items: Vec<MediaItem>,
+    candidates: Rc<Candidates>,
+}
+
+/// What a set of rows is made from. When any of it changes, so do the rows.
+#[derive(Clone, Copy, PartialEq)]
+struct Basis {
     revision: u64,
     pool_revision: u64,
-    hour: u8,
-    rows: Rc<Rows>,
+    daypart: Daypart,
 }
 
 /// Taste state shared through context.
@@ -79,7 +168,10 @@ pub struct Taste {
     /// Bumped on every account switch so slow work for the previous account
     /// can't write into the new one's profile.
     generation: Signal<u64>,
-    cache: CopyValue<Option<Cached>>,
+    /// The finished rows. They stay up while newer ones are being made.
+    made: Signal<Option<Rc<Rows>>>,
+    /// What the newest rows (finished or not) are made from.
+    basis: CopyValue<Option<Basis>>,
     /// Settings (on, paused, how long to remember) and the connection,
     /// held here so events can be recorded from anywhere, including a
     /// screen's drop handler, without looking contexts up.
@@ -99,7 +191,8 @@ impl Taste {
             pool: Signal::new(Pool::Idle),
             pool_revision: Signal::new(0),
             generation: Signal::new(0),
-            cache: CopyValue::new(None),
+            made: Signal::new(None),
+            basis: CopyValue::new(None),
             state,
             conn,
         }
@@ -120,6 +213,7 @@ impl Taste {
             .set(account.map(|a| a.user_name).unwrap_or_default());
         self.loaded.set(false);
         self.pool.set(Pool::Idle);
+        self.clear_rows();
         self.set_profile(Profile::default());
         let Some(key) = key else { return };
         let keep = keep_days(&self.state);
@@ -237,6 +331,7 @@ impl Taste {
 
     /// Erases this profile's data on this device.
     pub fn erase_profile(mut self) {
+        self.clear_rows();
         self.set_profile(Profile::default());
         if let Some(key) = self.key.peek().clone() {
             dioxus::core::spawn_forever(async move {
@@ -248,6 +343,7 @@ impl Taste {
     /// Erases taste data for every account on this device, including ones
     /// signed out of (whose documents would otherwise linger).
     pub fn erase_device(mut self) {
+        self.clear_rows();
         self.set_profile(Profile::default());
         dioxus::core::spawn_forever(async move {
             lumara_platform::local_db::delete_prefix(KEY_PREFIX).await;
@@ -270,47 +366,77 @@ impl Taste {
     }
 
     /// The personalised rows for Home, or `None` while loading. Reading this
-    /// subscribes the caller to the profile and the candidates, so rows
-    /// update when either changes.
+    /// subscribes the caller, so rows update when they change.
     pub fn rows(self) -> Option<Rc<Rows>> {
-        if !*self.loaded.read() {
+        // Nothing known (any more) means nothing to show: forgetting the last
+        // title must take the suggestions made from it away at once.
+        if !*self.loaded.read() || self.profile.read().is_empty() {
             return None;
         }
+        self.made.read().clone()
+    }
+
+    /// Whether the rows are there already, without subscribing the caller.
+    pub fn rows_ready(self) -> bool {
+        self.made.peek().is_some()
+    }
+
+    /// Takes the rows away at once (another account, or everything erased).
+    fn clear_rows(&mut self) {
+        self.basis.set(None);
+        self.made.set(None);
+    }
+
+    /// Makes the rows, unless they are already up to date or on their way.
+    /// Call it from an effect: reading the profile's revision and the pool
+    /// here runs it again when either changes.
+    pub fn ensure_rows(mut self) {
+        if !*self.loaded.read() {
+            return;
+        }
         let revision = *self.revision.read();
-        // The rows' component starts the fetch (`ensure_pool`) from an
-        // effect: writing a signal here, during render, would loop.
-        let (pool, pool_revision) = match &*self.pool.read() {
-            Pool::Ready(p) => (p.clone(), *self.pool_revision.read()),
-            _ => return None,
+        let pool = match &*self.pool.read() {
+            Pool::Ready(p) => p.clone(),
+            _ => return,
         };
         let hour = local_hour();
-        let mut cache = self.cache;
-        if let Some(c) = cache.read().as_ref()
-            && c.revision == revision
-            && c.pool_revision == pool_revision
-            && lumara_taste::Daypart::from_hour(c.hour) == lumara_taste::Daypart::from_hour(hour)
-        {
-            return Some(c.rows.clone());
+        let basis = Basis {
+            revision,
+            pool_revision: *self.pool_revision.peek(),
+            daypart: Daypart::from_hour(hour),
+        };
+        if *self.basis.peek() == Some(basis) {
+            return;
         }
-        let rows = Rc::new(lumara_taste::rows(
-            &self.profile.peek(),
-            &pool,
+        self.basis.set(Some(basis));
+        let mut work = RowsBuilder::new(
+            self.profile.peek().clone(),
+            pool.candidates.clone(),
             crate::time::now_unix(),
             hour,
-        ));
-        *cache.write() = Some(Cached {
-            revision,
-            pool_revision,
-            hour,
-            rows: rows.clone(),
+        );
+        let tv = self.state.platform().is_tv();
+        // Outlives Home, like the pool.
+        dioxus::core::spawn_forever(async move {
+            while work.step() {
+                if tv {
+                    crate::time::sleep(STEP_REST).await;
+                }
+                // Something newer is being made: leave it to that.
+                if *self.basis.peek() != Some(basis) {
+                    return;
+                }
+            }
+            if *self.basis.peek() == Some(basis) {
+                self.made.set(Some(Rc::new(work.finish())));
+            }
         });
-        Some(rows)
     }
 
     /// Looks a candidate up by id (for the row cards).
     pub fn candidate(self, id: &str) -> Option<MediaItem> {
         match &*self.pool.peek() {
-            Pool::Ready(p) => p.iter().find(|i| i.id == id).cloned(),
+            Pool::Ready(p) => p.items.iter().find(|i| i.id == id).cloned(),
             _ => None,
         }
     }
@@ -318,32 +444,31 @@ impl Taste {
     /// Starts fetching the candidate pool if nobody has yet (once per
     /// account; call from an effect, not during render).
     pub fn ensure_pool(mut self) {
-        if *self.pool.peek() != Pool::Idle {
+        if !matches!(*self.pool.peek(), Pool::Idle) {
             return;
         }
         let Some(server) = self.conn.server() else {
             return;
         };
         self.pool.set(Pool::Loading);
+        let tv = self.state.platform().is_tv();
         let generation = *self.generation.peek();
         // Outlives the Home screen: leaving Home mid-request must not leave
         // the pool stuck at Loading.
         dioxus::core::spawn_forever(async move {
-            let q = ItemQuery {
-                kinds: vec![ItemKind::Movie, ItemKind::Series],
-                played: Some(false),
-                sort: SortOrder::Random,
-                limit: POOL_SIZE,
-                taste_fields: true,
-                ..Default::default()
-            };
-            let items = server.items(&q).await.map(|p| p.items).unwrap_or_default();
-            if *self.generation.peek() != generation {
+            let wanted = || *self.generation.peek() == generation;
+            if tv {
+                // Home comes first: reading the pages took a 2020 LG over a
+                // second, right while the cards were arriving.
+                crate::pace::quiet().await;
+            }
+            let found = fetch_pool(&server, tv, wanted).await;
+            if !wanted() {
                 return;
             }
-            self.pool.set(Pool::Ready(Rc::new(items)));
             let r = *self.pool_revision.peek() + 1;
             self.pool_revision.set(r);
+            self.pool.set(Pool::Ready(Rc::new(found)));
         });
     }
 }
@@ -390,4 +515,29 @@ pub async fn forget_account(account: &Account) {
 /// The shared taste state.
 pub fn use_taste() -> Taste {
     use_context::<Taste>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_libraries_are_fetched_whole_and_in_order() {
+        assert_eq!(later_pages(60, 24, 1), [24, 48]);
+        assert_eq!(later_pages(48, 24, 1), [24]);
+        assert!(later_pages(10, 24, 1).is_empty());
+        assert!(later_pages(0, 24, 1).is_empty());
+    }
+
+    #[test]
+    fn big_libraries_give_a_changing_selection_of_pages() {
+        let a = later_pages(5000, 24, 1);
+        assert_eq!(a.len(), 20, "500 titles with the first page");
+        assert!(a.iter().all(|s| s % 24 == 0 && *s >= 24 && *s < 5000));
+        let mut unique = a.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), a.len(), "no page twice");
+        assert_ne!(a, later_pages(5000, 24, 2));
+    }
 }

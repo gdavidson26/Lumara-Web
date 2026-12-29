@@ -1,6 +1,6 @@
 # Lumara Trademark Notice and Policy
 
-**Effective date:** December 25, 2026
+**Effective date:** December 29, 2026
 
 Lumara is a free, open-source project made and maintained by one independent developer (the
 "Lumara project", "we"). There's no company behind it.
@@ -110,7 +110,7 @@ You may not:
   or with the Lumara logo. Give it a different name and icon, change the app IDs, and say
   clearly that it is based on Lumara and not made by us;
 - publish any build, modified or not, in an app store under the Lumara name or logo, or with
-  the app IDs `app.lumara.client` and `app.lumara.client.dev`;
+  the app IDs `io.github.gdavidson26.lumara` and `io.github.gdavidson26.lumara.dev`;
 - use the Lumara marks for software that collects user data, contains advertising or
   tracking, or doesn't follow its own license;
 - use the Lumara marks, or a confusingly similar name or logo, for a different product;

@@ -10,10 +10,11 @@
 //! - [`components`] and [`media`]: shared building blocks (rows, cards,
 //!   artwork with BlurHash placeholders, the screen backdrop).
 //! - [`artwork`]: image sizing and BlurHash decoding.
+//! - [`brand`]: the logo files; [`qr`]: the Quick Connect QR code.
 //! - [`session`]: saved accounts, the encrypted token vault, the active server.
 //! - [`taste`]: the on-device taste profile behind the recommendation rows.
-//! - [`screens`]: Home, Connect, Sign in, Library, Details, Search, Accounts and
-//!   the schema-generated Settings.
+//! - [`screens`]: Home, choosing a server and profile, sign-in, Library,
+//!   Details, Search, Accounts and the schema-generated Settings.
 //! - [`app`]: the root component, routes and the shell.
 //!
 //! Screens may only use tokens and shared components; no hard-coded colours,
@@ -22,6 +23,8 @@
 
 pub mod app;
 pub mod artwork;
+mod blur;
+pub mod brand;
 pub mod browse;
 pub mod companion;
 pub mod components;
@@ -31,18 +34,27 @@ pub mod drag;
 pub mod fault;
 pub mod focus;
 pub mod form;
+pub mod hidden_profiles;
 pub mod i18n;
 pub mod icons;
 pub mod item_actions;
 pub mod kids;
+pub mod launch;
+pub mod look;
 pub mod media;
 pub mod motion;
 pub mod music;
 pub mod notice;
 pub mod notices;
+pub mod pace;
+pub mod pictures;
+pub mod qr;
 pub mod queue;
+pub mod reading;
+mod release_check;
 pub mod requests;
 pub mod screens;
+mod screensaver;
 pub mod session;
 pub mod settings_sync;
 pub mod shortcuts;
@@ -50,6 +62,9 @@ pub mod state;
 pub mod taste;
 pub mod theme;
 mod time;
+pub mod topbar;
+mod viewing;
+pub mod whats_new;
 
 pub use app::App;
 

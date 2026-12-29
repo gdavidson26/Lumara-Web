@@ -128,22 +128,66 @@ struct QueryFiltersLegacy {
     years: Option<Vec<i32>>,
 }
 
+/// One entry of `/Genres` or `/Years`. A year is named by its number.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct Named {
+    name: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct NamedList {
+    items: Vec<Named>,
+}
+
 impl<T: Transport> JellyfinClient<T> {
+    /// The genres and years of one library, or of all of them (`parent_id`:
+    /// `None`).
     pub(super) async fn filter_options_impl(
         &self,
         parent_id: Option<&str>,
         kinds: &[ItemKind],
     ) -> CoreResult<FilterOptions> {
         let kinds: Vec<&str> = kinds.iter().filter_map(|k| map::kind_name(*k)).collect();
+        let Some(parent) = parent_id else {
+            return self.all_filter_options(&kinds.join(",")).await;
+        };
         let q = vec![
             ("userId", self.user_id()?),
-            ("parentId", parent_id.map(id).unwrap_or_default()),
+            ("parentId", id(parent)),
             ("includeItemTypes", kinds.join(",")),
         ];
         let r: QueryFiltersLegacy = self.get("/Items/Filters", &q).await?;
         let mut genres = r.genres.unwrap_or_default();
         genres.sort_by_key(|g| g.to_lowercase());
         let mut years = r.years.unwrap_or_default();
+        years.sort_unstable_by(|a, b| b.cmp(a));
+        years.dedup();
+        Ok(FilterOptions { genres, years })
+    }
+
+    /// `/Items/Filters` without a library answers with empty lists (seen on
+    /// 12.4), so everything at once comes from the lists of genres and years.
+    async fn all_filter_options(&self, kinds: &str) -> CoreResult<FilterOptions> {
+        let q = vec![
+            ("userId", self.user_id()?),
+            ("includeItemTypes", kinds.to_string()),
+            ("recursive", "true".to_string()),
+            ("enableImages", "false".to_string()),
+            ("enableUserData", "false".to_string()),
+            ("enableTotalRecordCount", "false".to_string()),
+        ];
+        let genres: NamedList = self.get("/Genres", &q).await?;
+        // Genres are still worth showing when the years don't come.
+        let years: NamedList = self.get("/Years", &q).await.unwrap_or_default();
+        let mut genres: Vec<String> = genres.items.into_iter().filter_map(|n| n.name).collect();
+        genres.sort_by_key(|g| g.to_lowercase());
+        let mut years: Vec<i32> = years
+            .items
+            .into_iter()
+            .filter_map(|n| n.name?.parse().ok())
+            .collect();
         years.sort_unstable_by(|a, b| b.cmp(a));
         years.dedup();
         Ok(FilterOptions { genres, years })

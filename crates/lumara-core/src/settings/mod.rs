@@ -18,13 +18,15 @@
 //! Settings are not secrets and are stored with the platform's plain key-value
 //! storage. Anything sensitive (tokens) goes through `lumara-secure` instead.
 
+mod groups;
 pub mod keys;
 mod registry;
 mod schema;
 mod store;
 pub mod sync;
 
-pub use registry::{ACCENT_SWATCHES, all, find};
+pub use groups::{Group, grouped, groups};
+pub use registry::{ACCENT_SWATCHES, all, always_shown, find};
 pub use schema::{
     Capability, CapabilitySet, ChoiceOption, DefaultValue, PlatformFilter, ScopeKind, ScopeMask,
     Section, SettingDef, SettingKind, SettingValue, is_hex_color,

@@ -51,6 +51,26 @@ pub const DEVICE_ONLY: &[&str] = &[
     "privacy.taste_keep",
     // Kept on the server already, through the plugin's request preferences.
     "requests.auto_request",
+    // Whether this device is shared.
+    "home.ask_profile",
+    // How this TV behaves when someone switches back to it.
+    "playback.continue_on_return",
+    // What this TV, its remote and its soundbar are like.
+    "playback.subtitle_hdr_brightness",
+    "playback.subtitle_hdr_color",
+    "playback.subtitle_hdr_background",
+    "playback.prefer_direct_audio",
+    "tv.screen_edge",
+    "tv.key_repeat",
+    "tv.dts",
+    "tv.converted_player",
+    "tv.converted_format",
+    "tv.pointer_rows",
+    "tv.screensaver",
+    "tv.key_red",
+    "tv.key_green",
+    "tv.key_yellow",
+    "tv.key_blue",
     // The switch for sync itself.
     "privacy.sync_settings",
     // Whether this device asks for updates (CLAUDE.md §10a).

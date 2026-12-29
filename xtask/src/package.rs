@@ -1,5 +1,6 @@
 //! `cargo xtask package jellyfin-plugin [--base-url URL] [--tag-prefix P] [--image-url URL]` and
 //! `cargo xtask package web` (Lumara Web on its own; see `package_web`).
+//! LG webOS packages are in `webos.rs`.
 //!
 //! Builds the Lumara Companion plugin zips with Lumara Web inside, ready for a
 //! Jellyfin plugin repository. Output goes to `dist/plugin-jellyfin/`
@@ -65,13 +66,16 @@ const TARGETS: [Target; 2] = [
 /// Entry point.
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let what = args.first().map(String::as_str).unwrap_or("");
-    if what == "web" {
-        return package_web(root);
-    }
-    if what != "jellyfin-plugin" {
-        return Err(format!(
-            "unknown package '{what}'. Available: web, jellyfin-plugin (TV and Android packages arrive with their phases)"
-        ));
+    match what {
+        "web" => return package_web(root),
+        "webos" => return crate::webos::package(root, args),
+        "webos-probe" => return crate::webos::package_probe(root, args),
+        "jellyfin-plugin" => {}
+        _ => {
+            return Err(format!(
+                "unknown package '{what}'. Available: web, webos, webos-probe, jellyfin-plugin (the other platforms arrive with their phases)"
+            ));
+        }
     }
     let base_url = flag(args, "--base-url").unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
     // Release tags: `plugin-jellyfin-v1.0.0` in this repo's own releases, `v1.0.0`
@@ -87,13 +91,15 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
 
     let version = version_prefix(root)?;
     let tag = format!("{tag_prefix}{version}");
-    // Jellyfin shows each version's changelog in its catalogue; point at the
-    // release page when the download address is a GitHub one.
-    let changelog = base_url
+    // Jellyfin shows each version's changelog in its catalogue, and Lumara
+    // shows it in its notifications: the notes themselves, then the release
+    // page when the download address is a GitHub one.
+    let link = base_url
         .trim_end_matches('/')
         .strip_suffix("/releases/download")
-        .map(|repo| format!("Release notes: {repo}/releases/tag/{tag}"))
-        .unwrap_or_else(|| "See the release notes.".to_string());
+        .map(|repo| format!("Release notes: {repo}/releases/tag/{tag}"));
+    let log = fs::read_to_string(root.join("plugins/jellyfin/CHANGELOG.md")).unwrap_or_default();
+    let changelog = catalogue_notes(&log, &version, link.as_deref());
     let web = build_web(root, &out, "Lumara/Web")?;
     build_plugin(root)?;
 
@@ -103,6 +109,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         let full = format!("{version}.{}", t.rev);
         let stage = out.join(format!("stage-{}", t.rev));
         stage_files(root, &web, t, &full, &stage)?;
+        crate::traces::check(root, &stage)?;
         let zip_name = format!("lumara-companion_{full}.zip");
         let zip_path = out.join(&zip_name);
         zip_dir(&stage, &zip_path)?;
@@ -111,7 +118,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         let sha = hex(&sha2::Sha256::digest(&bytes));
         sums.push_str(&format!("{sha}  {zip_name}\n"));
         versions.push(format!(
-            "      {{\n        \"version\": \"{full}\",\n        \"changelog\": \"{changelog}\",\n        \"targetAbi\": \"{abi}\",\n        \"sourceUrl\": \"{base}/{tag}/{zip_name}\",\n        \"checksum\": \"{md5}\",\n        \"timestamp\": \"{ts}\"\n      }}",
+            "      {{\n        \"version\": \"{full}\",\n        \"changelog\": {changelog},\n        \"targetAbi\": \"{abi}\",\n        \"sourceUrl\": \"{base}/{tag}/{zip_name}\",\n        \"checksum\": \"{md5}\",\n        \"timestamp\": \"{ts}\"\n      }}",
             abi = t.abi,
             base = base_url.trim_end_matches('/'),
             ts = timestamp(),
@@ -187,6 +194,7 @@ fn package_web(root: &Path) -> Result<(), String> {
     copy_dir(&web, &dest)?;
     copy(&root.join("LICENSE"), &dest.join("LICENSE.txt"))?;
     copy_notices(root, &dest.join("THIRD_PARTY_NOTICES"))?;
+    crate::traces::check(root, &stage)?;
     let zip_name = format!("Lumara-Web-{version}.zip");
     let zip_path = out.join(&zip_name);
     zip_dir(&stage, &zip_path)?;
@@ -207,7 +215,7 @@ fn package_web(root: &Path) -> Result<(), String> {
 /// Third-party licenses for everything Lumara Web ships: the vendored player
 /// libraries (hls.js, libpgs) and the Rust crates compiled into it
 /// (`RUST_CRATES.txt`, see `cargo xtask notices`).
-fn copy_notices(root: &Path, notices: &Path) -> Result<(), String> {
+pub(crate) fn copy_notices(root: &Path, notices: &Path) -> Result<(), String> {
     let vendor = root.join("crates/lumara-ui/assets/vendor");
     copy(&vendor.join("NOTICE.txt"), &notices.join("NOTICE.txt"))?;
     fs::write(
@@ -235,6 +243,10 @@ fn build_web(root: &Path, out: &Path, base_path: &str) -> Result<PathBuf, String
     let _ = fs::remove_dir_all(&stale);
     let web_out = out.join("web-build");
     let mut dx = Command::new("dx");
+    dx.env(
+        "CARGO_ENCODED_RUSTFLAGS",
+        crate::traces::rustflags(root, &[]),
+    );
     dx.current_dir(root).args([
         "bundle",
         "--release",
@@ -262,7 +274,10 @@ fn build_plugin(root: &Path) -> Result<(), String> {
         .current_dir(root)
         .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
         .env("DOTNET_NOLOGO", "1")
-        .args(["build", "plugins/jellyfin/Jellyfin.Plugin.LumaraCompanion/Jellyfin.Plugin.LumaraCompanion.csproj", "-c", "Release"]);
+        // Neutral paths in the DLL, for the same reason as `traces.rs`.
+        .arg("build")
+        .arg(format!("-p:PathMap={}=/lumara", root.display()))
+        .args(["plugins/jellyfin/Jellyfin.Plugin.LumaraCompanion/Jellyfin.Plugin.LumaraCompanion.csproj", "-c", "Release"]);
     run_step(dotnet, "dotnet build")
 }
 
@@ -296,7 +311,7 @@ fn stage_files(
     copy_notices(root, &web_dest.join("THIRD_PARTY_NOTICES"))
 }
 
-fn copy(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -305,7 +320,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
         .map_err(|e| format!("copy {}: {e}", from.display()))
 }
 
-fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(from).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -353,7 +368,7 @@ fn zip_dir(dir: &Path, zip_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -378,7 +393,7 @@ pub(crate) fn timestamp() -> String {
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
-fn run_step(mut cmd: Command, step: &str) -> Result<(), String> {
+pub(crate) fn run_step(mut cmd: Command, step: &str) -> Result<(), String> {
     let status = cmd
         .status()
         .map_err(|e| format!("{step}: couldn't start ({e}). Is it installed and on PATH?"))?;
@@ -389,9 +404,39 @@ fn run_step(mut cmd: Command, step: &str) -> Result<(), String> {
     }
 }
 
+/// A version's text in the plugin catalogue, as a JSON string: its changelog
+/// entry without the heading (the catalogue shows the version itself), then the
+/// link to the release page.
+fn catalogue_notes(changelog: &str, version: &str, link: Option<&str>) -> String {
+    let notes = crate::release::entry_for(changelog, version)
+        .and_then(|e| e.split_once('\n').map(|(_, body)| body.trim().to_string()))
+        .filter(|n| !n.is_empty());
+    let text = match (notes, link) {
+        (Some(n), Some(l)) => format!("{n}\n\n{l}"),
+        (Some(n), None) => n,
+        (None, Some(l)) => l.to_string(),
+        (None, None) => "See the release notes.".to_string(),
+    };
+    serde_json::Value::from(text).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_catalogue_carries_the_notes() {
+        let log = "# Changelog\n\n## 1.2.1 (2026-12-27)\n\n### Fixes\n\n- **A:** \"one\".\n\n## 1.2.0 (2026-12-25)\n\n- old\n";
+        assert_eq!(
+            catalogue_notes(log, "1.2.1", Some("Release notes: https://x")),
+            r####""### Fixes\n\n- **A:** \"one\".\n\nRelease notes: https://x""####
+        );
+        assert_eq!(catalogue_notes(log, "9.9.9", Some("L")), "\"L\"");
+        assert_eq!(
+            catalogue_notes("", "1.0.0", None),
+            "\"See the release notes.\""
+        );
+    }
 
     #[test]
     fn hex_and_timestamp() {

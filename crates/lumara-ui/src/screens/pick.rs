@@ -2,20 +2,20 @@
 //!
 //! From a library it picks among what the toolbar shows right now (its
 //! filters, genres, decades, watched state and letter), so "an unwatched
-//! comedy from the 90s" works. From Home it picks among unwatched films and
-//! shows in every library. The server does the picking (`SortOrder::Random`,
+//! comedy from the 90s" works. From Home and from Random in the top bar it
+//! picks among unwatched films and shows in every library. The server does the picking (`SortOrder::Random`,
 //! one result), so it's fair across the whole library, not just the titles
 //! already loaded in the grid.
 //!
-//! The dialog shows the pick with Play (films and episodes, from where the
-//! viewer left off), Open (its page) and Pick again.
+//! The dialog shows the pick with Play (from where the viewer left off; a show
+//! goes on with its next episode), Open (its page) and Pick again.
 
 use dioxus::prelude::*;
 use lumara_core::model::{ItemKind, ItemQuery, MediaItem, SortOrder};
 
 use crate::app::Route;
 use crate::components::{Button, Dialog};
-use crate::focus::Focusable;
+use crate::focus::{Focusable, use_focus};
 use crate::i18n::t;
 use crate::icons::{Icon, IconView};
 use crate::media::{Artwork, card_image, sized_url};
@@ -32,7 +32,7 @@ pub fn random_query(base: &ItemQuery) -> ItemQuery {
     q
 }
 
-/// What Home picks from: unwatched films and shows in every library.
+/// What Home and the top bar pick from: unwatched films and shows in every library.
 pub fn home_query() -> ItemQuery {
     ItemQuery {
         kinds: vec![ItemKind::Movie, ItemKind::Series],
@@ -70,15 +70,46 @@ pub fn PickDialog(query: ItemQuery, onclose: EventHandler<()>) -> Element {
         Some(Ok(Some(item))) => Some(item),
         _ => None,
     };
-    let playable = current
-        .as_ref()
-        .is_some_and(|i| matches!(i.kind, ItemKind::Movie | ItemKind::Episode));
+    let playable = current.as_ref().is_some_and(|i| {
+        matches!(
+            i.kind,
+            ItemKind::Movie | ItemKind::Episode | ItemKind::Series
+        )
+    });
     let start = current
         .as_ref()
         .and_then(|i| i.user.resume_seconds)
         .unwrap_or(0);
-    let id = current.as_ref().map(|i| i.id.clone()).unwrap_or_default();
-    let (play_id, open_id) = (id.clone(), id);
+    let open_id = current.as_ref().map(|i| i.id.clone()).unwrap_or_default();
+    let play_item = current.clone();
+    let queue = crate::queue::use_play_queue();
+    // Another screen opens and picks its own first selection, so it doesn't go
+    // back to the button that opened this: the top bar's is still there.
+    let focus = use_focus();
+    let open_page = use_callback(move |id: String| {
+        focus.leave_modal("pick");
+        onclose.call(());
+        nav.push(Route::Details { id });
+    });
+    let leaving = use_focus();
+    // The dialog stays until a show's next episode is known; its page opens if
+    // there is none.
+    let play = use_callback(move |item: MediaItem| {
+        let leaving = leaving.clone();
+        spawn(async move {
+            let id = item.id.clone();
+            let played = match conn.server() {
+                Some(server) => queue.play_title(&*server, item).await,
+                None => false,
+            };
+            if played {
+                leaving.leave_modal("pick");
+                onclose.call(());
+            } else {
+                open_page.call(id);
+            }
+        });
+    });
     rsx! {
         Dialog { scope: scope.clone(), title: t("pick.title").to_string(), wide: true,
             initial: "pick-again".to_string(), onclose: move |_| onclose.call(()),
@@ -94,10 +125,10 @@ pub fn PickDialog(query: ItemQuery, onclose: EventHandler<()>) -> Element {
                     if playable {
                         Button { id: "pick-play", group: g.clone(), primary: true, icon: Some(Icon::Play),
                             label: t(if start > 0 { "pick.resume" } else { "pick.play" }).to_string(),
-                            onactivate: move |_| { onclose.call(()); nav.push(Route::Player { id: play_id.clone(), start }); } }
+                            onactivate: move |_| if let Some(item) = play_item.clone() { play.call(item) } }
                     }
                     Button { id: "pick-open", group: g.clone(), primary: !playable, label: t("pick.open").to_string(),
-                        onactivate: move |_| { onclose.call(()); nav.push(Route::Details { id: open_id.clone() }); } }
+                        onactivate: move |_| open_page.call(open_id.clone()) }
                 }
                 Button { id: "pick-again", group: g.clone(), icon: Some(Icon::Shuffle), label: t("pick.again").to_string(),
                     onactivate: move |_| rev += 1 }
@@ -151,8 +182,8 @@ pub fn PickTile(group: String) -> Element {
             onactivate: move |_| open.set(true),
             div { class: "lm-card-frame lm-pick-tile",
                 span { class: "lm-pick-icon", "aria-hidden": "true", IconView { icon: Icon::Shuffle } }
-                div { class: "lm-library-name", "{t(\"pick.home\")}" }
             }
+            div { class: "lm-card-title", "{t(\"pick.home\")}" }
         }
         if open() {
             PickDialog { query: home_query(), onclose: move |_| open.set(false) }

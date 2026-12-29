@@ -18,7 +18,9 @@
 //! something says more than starting it, an explicit rating says the most,
 //! and giving up early pulls down without outweighing everything watched.
 
-use std::collections::{BTreeMap, HashMap};
+// Only ordered maps: std's hash works in 64 bits, which the JavaScript build for
+// older TVs has to emulate.
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 
@@ -164,8 +166,8 @@ pub fn title_weights(
 /// Learned affinities, each facet scaled to -1..1.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Affinity {
-    values: HashMap<Facet, HashMap<String, f64>>,
-    labels: HashMap<(Facet, String), String>,
+    values: BTreeMap<Facet, BTreeMap<String, f64>>,
+    labels: BTreeMap<(Facet, String), String>,
     /// Titles that contributed, with a positive total.
     pub liked_titles: usize,
 }
@@ -227,7 +229,7 @@ impl Affinity {
 
     /// Nothing learned yet.
     pub fn is_empty(&self) -> bool {
-        self.values.values().all(HashMap::is_empty)
+        self.values.values().all(BTreeMap::is_empty)
     }
 
     /// The strongest liked features of a facet, best first: `(label, 0..1)`.

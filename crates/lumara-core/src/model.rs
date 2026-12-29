@@ -160,6 +160,9 @@ pub struct EpisodeInfo {
     pub season: Option<u32>,
     /// Episode number.
     pub episode: Option<u32>,
+    /// Its season's id, to open the right season on the show's page.
+    #[serde(default)]
+    pub season_id: Option<String>,
 }
 
 /// One media item, as screens see it.

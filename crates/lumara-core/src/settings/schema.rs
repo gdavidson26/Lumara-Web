@@ -16,8 +16,12 @@ pub enum Section {
     Appearance,
     /// Home screen rows, card style and hero.
     Home,
-    /// Streaming quality, conversion rules, subtitles and skipping.
+    /// Streaming quality, conversion rules, sound language and skipping.
     Playback,
+    /// Subtitle language, when they show, and how they look.
+    Subtitles,
+    /// What only a TV has: its own player, the remote's color buttons.
+    Tv,
     /// Remote / D-pad navigation behaviour.
     Navigation,
     /// Keyboard shortcut bindings (computers only).
@@ -39,10 +43,12 @@ pub enum Section {
 
 impl Section {
     /// Every section in display order.
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 12] = [
         Section::Appearance,
         Section::Home,
         Section::Playback,
+        Section::Subtitles,
+        Section::Tv,
         Section::Navigation,
         Section::Shortcuts,
         Section::Requests,
@@ -58,6 +64,8 @@ impl Section {
             Section::Appearance => "appearance",
             Section::Home => "home",
             Section::Playback => "playback",
+            Section::Subtitles => "subtitles",
+            Section::Tv => "tv",
             Section::Navigation => "navigation",
             Section::Shortcuts => "shortcuts",
             Section::Requests => "requests",
@@ -253,6 +261,9 @@ pub enum Capability {
     /// The signed-in person is a server admin (added at runtime), for
     /// settings that only matter to admins.
     ServerAdmin,
+    /// This copy of Lumara can ask whether a newer version is out. One from
+    /// an app store can't: the store updates it.
+    UpdateChecks,
 }
 
 /// The set of capabilities a device has. Built once at start-up.

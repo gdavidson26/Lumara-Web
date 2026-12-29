@@ -16,10 +16,10 @@
 //!    which always shows why. "Never convert video" refuses the last rung with
 //!    an explanation instead.
 //!
-//! Quirk tables keyed by OS and model year (webOS, Tizen, Android TV) arrive
-//! with those platform phases. Desktop browsers answer the probe truthfully
-//! for the formats asked here, so the web build needs no corrections yet; every
-//! future entry must cite its source and carry a test.
+//! Quirk tables correct the probe per platform: [`webos`] for LG TVs; Tizen and
+//! Android TV arrive with those phases. Desktop browsers answer truthfully for
+//! the formats asked here, so the web build needs no corrections. Every entry
+//! cites its source and carries a test.
 //!
 //! Rust never decodes video frames itself: decoding always happens in the
 //! platform's native pipeline (the browser's `<video>` element here).
@@ -29,9 +29,16 @@
 
 pub mod ass;
 pub mod caps;
+pub mod choice;
 pub mod decision;
+pub mod delivery;
 pub mod profile;
+pub mod tracks;
+pub mod webos;
 
 pub use caps::{DeviceCapabilities, ProbeQuery, ProbeReport, probe_queries};
+pub use choice::{Languages, SubtitleMode};
 pub use decision::{Plan, PlanError, Reason, Rung, StreamTarget, decide, direct_play_holds};
 pub use profile::{PlaybackPrefs, SubtitleRenderers, build_profile, live_tv_profile};
+pub use tracks::{AudioSwitch, ListedTrack, audio_switch};
+pub use webos::Overrides;

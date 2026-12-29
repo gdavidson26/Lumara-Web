@@ -1,9 +1,11 @@
-Third-party player libraries bundled with Lumara Web
-=====================================================
+Third-party player libraries bundled with Lumara
+================================================
 
-These files are shipped unmodified, as separate files next to the app, and are
-loaded only when a video plays. Each keeps its own license (LICENSE in its
-folder). Update by fetching the exact version with `npm pack <name>@<version>`
+Lumara Web ships these files unmodified, as separate files next to the app, and
+loads them only when a video plays. The TV apps ship each library and its worker
+converted to one plain script for older TV browsers (`cargo xtask web-tv`, using
+esbuild); nothing else about them is changed. Each keeps its own license
+(LICENSE in its folder). Update by fetching the exact version with `npm pack <name>@<version>`
 (which checks npm's integrity hash) and copying the files listed below.
 
 hls.js 1.7.3 (Apache-2.0)

@@ -196,6 +196,15 @@ pub fn Calendar() -> Element {
     let label = range_label(v, a);
     rsx! {
         div { class: "lm-cal-bar",
+            div { class: "lm-cal-nav",
+                h2 { class: "lm-cal-range", "aria-live": "polite", "{label}" }
+                IconButton { id: "cal-prev", group: Some("cal-bar".to_string()), icon: Icon::Back, label: t("calendar.previous").to_string(),
+                    onactivate: move |_| { anchor.set(step(v, a, -1)); picked.set(None); } }
+                Button { id: "cal-today", group: Some("cal-bar".to_string()), label: t("livetv.today").to_string(),
+                    onactivate: move |_| { anchor.set(today_days()); picked.set(None); } }
+                IconButton { id: "cal-next", group: Some("cal-bar".to_string()), icon: Icon::ChevronRight, label: t("calendar.next").to_string(),
+                    onactivate: move |_| { anchor.set(step(v, a, 1)); picked.set(None); } }
+            }
             div { class: "lm-cal-views", role: "tablist",
                 for vw in [View::Agenda, View::Week, View::Month] {
                     Focusable { key: "{vw.id()}", id: format!("cal-view-{}", vw.id()), group: "cal-bar".to_string(), class: "lm-chip-toggle",
@@ -203,15 +212,6 @@ pub fn Calendar() -> Element {
                         "{view_label(vw)}"
                     }
                 }
-            }
-            div { class: "lm-cal-nav",
-                IconButton { id: "cal-prev", group: Some("cal-bar".to_string()), icon: Icon::Back, label: t("calendar.previous").to_string(),
-                    onactivate: move |_| { anchor.set(step(v, a, -1)); picked.set(None); } }
-                Button { id: "cal-today", group: Some("cal-bar".to_string()), label: t("livetv.today").to_string(),
-                    onactivate: move |_| { anchor.set(today_days()); picked.set(None); } }
-                IconButton { id: "cal-next", group: Some("cal-bar".to_string()), icon: Icon::ChevronRight, label: t("calendar.next").to_string(),
-                    onactivate: move |_| { anchor.set(step(v, a, 1)); picked.set(None); } }
-                h2 { class: "lm-cal-range", "aria-live": "polite", "{label}" }
             }
         }
         match data.read().clone() {
@@ -307,7 +307,9 @@ fn EntryRow(placed: Placed) -> Element {
             Focusable { id: format!("cal-{}", e.id), group: "cal-list".to_string(), class: "lm-req-main",
                 label: format!("{when}. {}. {detail}", e.title),
                 onactivate: move |_| { if let Some(id) = &target { nav.push(Route::Details { id: id.clone() }); } },
-                div { class: "lm-cal-time lm-tabular", "{when}" }
+                // Films and albums come out on a day, not at an hour. Saying so
+                // on every line would only fill the column.
+                div { class: "lm-cal-time lm-tabular", "{placed.clock}" }
                 div { class: "lm-req-thumb", PosterArt { src: poster, title: e.title.clone() } }
                 div { class: "lm-req-text",
                     div { class: "lm-req-title", "{e.title}" }

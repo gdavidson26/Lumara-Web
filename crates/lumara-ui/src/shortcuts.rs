@@ -9,6 +9,7 @@
 use dioxus::prelude::*;
 use lumara_core::settings::keys;
 
+use crate::focus::keys::RemoteKey;
 use crate::state::AppState;
 
 /// Something a shortcut can do.
@@ -167,6 +168,43 @@ pub fn find(state: &AppState, pressed: &str, actions: &[Action]) -> Option<Actio
     })
 }
 
+/// What a color button on a TV remote does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorAction {
+    /// The same as a keyboard shortcut.
+    Do(Action),
+    /// Steps the sleep timer on.
+    SleepTimer,
+}
+
+impl ColorAction {
+    /// Reads an option id of the `tv.key_*` settings.
+    fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "audio" => Self::Do(Action::Audio),
+            "subtitles" => Self::Do(Action::Subtitles),
+            "info" => Self::Do(Action::Info),
+            "bookmark" => Self::Do(Action::Bookmark),
+            "search" => Self::Do(Action::Search),
+            "home" => Self::Do(Action::Home),
+            "sleep" => Self::SleepTimer,
+            _ => return None,
+        })
+    }
+}
+
+/// What `key` is set to do, when it's a color button that does something.
+pub fn color_key(state: &AppState, key: RemoteKey) -> Option<ColorAction> {
+    let id = match key {
+        RemoteKey::Red => "tv.key_red",
+        RemoteKey::Green => "tv.key_green",
+        RemoteKey::Yellow => "tv.key_yellow",
+        RemoteKey::Blue => "tv.key_blue",
+        _ => return None,
+    };
+    ColorAction::from_id(&state.choice(id, "none"))
+}
+
 /// Every shortcut action, for checking a new binding against the others.
 pub fn all() -> impl Iterator<Item = Action> {
     Action::GLOBAL.into_iter().chain(Action::PLAYER)
@@ -175,6 +213,22 @@ pub fn all() -> impl Iterator<Item = Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_color_button_choice_does_something() {
+        let def = lumara_core::settings::find("tv.key_red").expect("setting exists");
+        let lumara_core::settings::SettingKind::Choice(options) = def.kind else {
+            panic!("not a choice")
+        };
+        for o in options {
+            assert_eq!(
+                ColorAction::from_id(o.id).is_none(),
+                o.id == "none",
+                "{}",
+                o.id
+            );
+        }
+    }
 
     #[test]
     fn every_action_has_a_valid_unique_default() {

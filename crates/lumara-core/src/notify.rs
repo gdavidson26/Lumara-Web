@@ -30,6 +30,8 @@ pub enum NoticeKind {
     Message,
     /// Admins: requests waiting for approval, failed scheduled tasks.
     Admin,
+    /// Lumara was updated, or a newer version is out.
+    Update,
 }
 
 impl NoticeKind {
@@ -40,6 +42,7 @@ impl NoticeKind {
             Self::Request => "notifications.requests",
             Self::Message => "notifications.messages",
             Self::Admin => "notifications.admin",
+            Self::Update => "notifications.updates",
         }
     }
 }
@@ -55,6 +58,10 @@ pub enum NoticeTarget {
     Requests,
     /// The Server screen.
     Server,
+    /// The patch notes of the Lumara that's running.
+    WhatsNew,
+    /// The patch notes of a version that isn't installed yet.
+    Update,
 }
 
 /// One notification in the list.

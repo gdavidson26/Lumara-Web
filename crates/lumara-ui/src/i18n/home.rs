@@ -29,7 +29,7 @@ pub(super) const EN: &[(&str, &str)] = &[
     ("lists.untitled", "Untitled"),
     (
         "playback.reason.container",
-        "the browser can't open this file type",
+        "this device can't open this type of file",
     ),
     (
         "playback.reason.video_codec",

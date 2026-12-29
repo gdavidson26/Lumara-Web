@@ -260,12 +260,14 @@ impl Profile {
         self.events.is_empty()
     }
 
-    /// Whether the person has watched, rated or favorited this title (not
-    /// just looked at its page). Such titles aren't recommended back to them.
-    pub fn knows(&self, title_id: &str) -> bool {
+    /// The titles the person has watched, rated or favorited (not just looked
+    /// at the page of). They aren't recommended back to them.
+    pub fn known(&self) -> std::collections::BTreeSet<String> {
         self.events
             .iter()
-            .any(|e| e.title == title_id && e.kind != EventKind::Dwelled)
+            .filter(|e| e.kind != EventKind::Dwelled)
+            .map(|e| e.title.clone())
+            .collect()
     }
 
     /// Records an event and refreshes the title's feature snapshot.
@@ -494,11 +496,14 @@ pub(crate) mod tests {
         p.record(a.clone(), EventKind::Dwelled, 1000, 20);
         p.record(a.clone(), EventKind::Dwelled, 2000, 20); // same day
         assert_eq!(p.events.len(), 1);
-        assert!(!p.knows("a"), "a look at the page isn't knowing it");
+        assert!(
+            !p.known().contains("a"),
+            "a look at the page isn't knowing it"
+        );
         p.record(a.clone(), EventKind::Finished, 3000, 21);
         p.record(a.clone(), EventKind::Dwelled, 3000 + 2 * 86_400, 20); // already watched
         assert_eq!(p.events.len(), 2);
-        assert!(p.knows("a"));
+        assert!(p.known().contains("a"));
         p.record(a.clone(), EventKind::Rated { score: 4 }, 4000, 21);
         p.record(a.clone(), EventKind::Rated { score: 9 }, 5000, 21);
         let ratings: Vec<_> = p

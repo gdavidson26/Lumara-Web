@@ -4,7 +4,7 @@
 //! `/LiveTv/Timers`, `/LiveTv/SeriesTimers`). Shapes verified against the
 //! local 12.2 test server with an M3U tuner and an XMLTV guide.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use lumara_core::http::{Method, Transport};
 use lumara_core::livetv::{Channel, Program, ProgramKind, Timer, format_iso_utc, parse_iso_utc};
@@ -27,8 +27,8 @@ struct ChannelDto {
     id: String,
     name: String,
     number: Option<String>,
-    image_tags: HashMap<String, String>,
-    image_blur_hashes: HashMap<String, HashMap<String, String>>,
+    image_tags: BTreeMap<String, String>,
+    image_blur_hashes: BTreeMap<String, BTreeMap<String, String>>,
     user_data: Option<UserItemDataDto>,
     current_program: Option<ProgramDto>,
 }
@@ -43,8 +43,8 @@ struct ProgramDto {
     overview: Option<String>,
     start_date: Option<String>,
     end_date: Option<String>,
-    image_tags: HashMap<String, String>,
-    image_blur_hashes: HashMap<String, HashMap<String, String>>,
+    image_tags: BTreeMap<String, String>,
+    image_blur_hashes: BTreeMap<String, BTreeMap<String, String>>,
     is_movie: Option<bool>,
     is_series: Option<bool>,
     is_news: Option<bool>,
@@ -77,8 +77,8 @@ struct ListDto<T> {
 
 fn primary(
     item_id: &str,
-    tags: &HashMap<String, String>,
-    hashes: &HashMap<String, HashMap<String, String>>,
+    tags: &BTreeMap<String, String>,
+    hashes: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> Option<ImageRef> {
     let tag = tags.get("Primary")?;
     Some(ImageRef {

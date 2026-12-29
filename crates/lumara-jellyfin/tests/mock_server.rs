@@ -100,6 +100,15 @@ async fn home_rows_and_details() {
             .is_some()
     );
 
+    // The same show asked about by itself, with its season to open.
+    let on = c.next_in_show("s-cam").await.unwrap().unwrap();
+    assert_eq!(on.title, "Gran Dillama");
+    assert_eq!(
+        on.episode.and_then(|e| e.season_id).as_deref(),
+        Some("se-cam-1")
+    );
+    assert!(c.next_in_show("nothing").await.unwrap().is_none());
+
     let movies = libs.iter().find(|l| l.kind == LibraryKind::Movies).unwrap();
     let latest = c.latest(&movies.id, 5).await.unwrap();
     assert_eq!(latest.first().map(|i| i.title.as_str()), Some("Charge"));
@@ -230,4 +239,27 @@ async fn egress_guard_blocks_other_hosts() {
         .await
         .unwrap_err();
     assert_eq!(err, CoreError::EgressBlocked);
+}
+
+/// Jellyfin 12.4 answers `/Items/Filters` with empty lists when no library is
+/// named, so Search and the genre pages have to get theirs elsewhere.
+#[tokio::test]
+async fn genres_and_years_with_and_without_a_library() {
+    let c = client();
+    c.sign_in("demo", "demo").await.unwrap();
+    let kinds = [ItemKind::Movie, ItemKind::Series];
+    let everywhere = c.filter_options(None, &kinds).await.unwrap();
+    assert!(
+        everywhere.genres.contains(&"Animation".to_string()),
+        "{:?}",
+        everywhere.genres
+    );
+    assert!(!everywhere.years.is_empty());
+    let mut sorted = everywhere.genres.clone();
+    sorted.sort_by_key(|g| g.to_lowercase());
+    assert_eq!(everywhere.genres, sorted, "genres are in order");
+
+    let library = c.libraries().await.unwrap().remove(0);
+    let one = c.filter_options(Some(&library.id), &kinds).await.unwrap();
+    assert!(!one.genres.is_empty());
 }

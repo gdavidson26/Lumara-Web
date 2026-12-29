@@ -23,6 +23,7 @@ mod libraries;
 mod livetv;
 mod manage;
 pub(crate) mod playback;
+mod subtitles;
 mod users;
 
 use std::cell::{Cell, RefCell};
@@ -32,7 +33,9 @@ use lumara_core::admin::system::{LogFile, StorageInfo, SystemOverview};
 use lumara_core::admin::tasks::ScheduledTask;
 use lumara_core::admin::{ActivityPage, LiveSession};
 use lumara_core::companion::{CompanionInfo, Ratings, Review, UserList};
-use lumara_core::http::{BoxFuture, EgressPolicy, GuardedClient, HttpRequest, Transport, join_api};
+use lumara_core::http::{
+    BoxFuture, EgressPolicy, GuardedClient, HttpRequest, Transport, Trim, join_api,
+};
 use lumara_core::livetv::{Channel, Program, Timer};
 use lumara_core::manage::{MetadataEdit, PlaylistEntry, RemoteMatch, UserPolicy};
 use lumara_core::model::{
@@ -40,7 +43,8 @@ use lumara_core::model::{
     QuickConnectCode, ServerInfo, Session,
 };
 use lumara_core::playback::{
-    MediaSegment, MediaSource, PlaybackInfo, PlaybackRequest, ProgressReport, TrickplayInfo,
+    Conversion, MediaSegment, MediaSource, PlaybackInfo, PlaybackRequest, ProgressReport,
+    TrickplayInfo,
 };
 use lumara_core::server::{ImageSize, MediaServer};
 use lumara_core::{CoreError, CoreResult};
@@ -62,6 +66,29 @@ const LIST_FIELDS_STREAMS: &str =
 /// Extra list fields for the taste engine's candidate pool
 /// ([`ItemQuery::taste_fields`]): who's in it, who made it, and its tags.
 const TASTE_FIELDS: &str = "People,Studios,Tags";
+/// What nobody reads in those answers. The cast is two thirds of them: 413
+/// titles were 3.2 MB, and a 2020 LG TV stood still for 20 s over it. The
+/// engine looks at the first ten people who aren't guests.
+const TASTE_TRIM: &[Trim] = &[
+    Trim::First("Items.People", 16),
+    Trim::Drop("Items.People.Role"),
+    Trim::Drop("Items.People.PrimaryImageTag"),
+    Trim::Drop("Items.People.ImageBlurHashes"),
+    Trim::Drop("Items.GenreItems"),
+    Trim::Drop("Items.Overview"),
+    Trim::Drop("Items.Studios.Id"),
+    Trim::Drop("Items.UserData.Key"),
+    Trim::Drop("Items.UserData.ItemId"),
+    Trim::Drop("Items.ServerId"),
+    Trim::Drop("Items.PrimaryImageAspectRatio"),
+    Trim::Drop("Items.LocationType"),
+    Trim::Drop("Items.OriginalLanguage"),
+    Trim::Drop("Items.MediaType"),
+    Trim::Drop("Items.VideoType"),
+    Trim::Drop("Items.Container"),
+    Trim::Drop("Items.ChannelId"),
+    Trim::Drop("Items.IsFolder"),
+];
 /// Item fields requested for detail pages.
 const DETAIL_FIELDS: &str = "Overview,Genres,People,Taglines,Studios,ChildCount,ProviderIds,CanDelete,Tags,ProductionLocations,Chapters,MediaSources";
 /// Image types to include with list results (one of each is enough for cards).
@@ -384,6 +411,21 @@ impl<T: Transport> MediaServer for JellyfinClient<T> {
         })
     }
 
+    fn next_in_show(&self, series_id: &str) -> BoxFuture<'_, CoreResult<Option<MediaItem>>> {
+        let series_id = series_id.to_string();
+        Box::pin(async move {
+            let mut q = self.common_list_query(self.user_id()?);
+            q.push(("seriesId", series_id));
+            q.push(("limit", "1".into()));
+            // Both are the server's defaults; said here because the answer
+            // depends on them: a show nobody started gives its first episode,
+            // and an episode stopped halfway comes before the one after it.
+            q.push(("disableFirstEpisode", "false".into()));
+            q.push(("enableResumable", "true".into()));
+            Ok(self.list("/Shows/NextUp", &q).await?.into_iter().next())
+        })
+    }
+
     fn latest(&self, library_id: &str, limit: u32) -> BoxFuture<'_, CoreResult<Vec<MediaItem>>> {
         let library_id = library_id.to_string();
         Box::pin(async move {
@@ -432,7 +474,12 @@ impl<T: Transport> MediaServer for JellyfinClient<T> {
                 fields.push_str(TASTE_FIELDS);
             }
             q.extend(browse::items_query(&query));
-            let r: ItemsResult = self.get("/Items", &q).await?;
+            let mut req = HttpRequest::get(self.url("/Items", &q)?)
+                .header("Authorization", &self.auth_header(None));
+            if query.taste_fields {
+                req = req.trimmed(TASTE_TRIM);
+            }
+            let r: ItemsResult = self.send_json(req).await?;
             Ok(Page {
                 items: r.items.iter().map(map::media_item).collect(),
                 total: r.total_record_count,
@@ -533,6 +580,10 @@ impl<T: Transport> MediaServer for JellyfinClient<T> {
     fn stop_encoding(&self, play_session_id: &str) -> BoxFuture<'_, CoreResult<()>> {
         let id = play_session_id.to_string();
         Box::pin(async move { self.stop_encoding_impl(&id).await })
+    }
+
+    fn conversion(&self) -> BoxFuture<'_, CoreResult<Option<Conversion>>> {
+        Box::pin(self.conversion_impl())
     }
 
     fn set_played(&self, item_id: &str, played: bool) -> BoxFuture<'_, CoreResult<()>> {
@@ -733,6 +784,20 @@ impl<T: Transport> MediaServer for JellyfinClient<T> {
     ) -> BoxFuture<'_, CoreResult<Vec<RemoteMatch>>> {
         let (item, name) = (item.clone(), name.to_string());
         Box::pin(async move { self.identify_search_impl(&item, &name, year).await })
+    }
+
+    fn find_subtitles(
+        &self,
+        item_id: &str,
+        language: &str,
+    ) -> BoxFuture<'_, CoreResult<Vec<lumara_core::subtitles::RemoteSubtitle>>> {
+        let (id, language) = (item_id.to_string(), language.to_string());
+        Box::pin(async move { self.find_subtitles_impl(&id, &language).await })
+    }
+
+    fn download_subtitle(&self, item_id: &str, subtitle_id: &str) -> BoxFuture<'_, CoreResult<()>> {
+        let (id, subtitle) = (item_id.to_string(), subtitle_id.to_string());
+        Box::pin(async move { self.download_subtitle_impl(&id, &subtitle).await })
     }
 
     fn identify_apply(&self, item_id: &str, choice: &RemoteMatch) -> BoxFuture<'_, CoreResult<()>> {

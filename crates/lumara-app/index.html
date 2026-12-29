@@ -10,7 +10,8 @@
 
   #lm-boot is the start-up splash (the full Lumara logo). It shows while the
   WebAssembly module downloads and while the app signs back in, then the app
-  fades it out (lumara-platform boot.rs; keep the 320ms in sync with FADE_MS).
+  fades it out or animates into the sign-in screens (lumara-platform boot.rs;
+  keep the 320ms in sync with FADE_MS).
   The image is inlined so it needs no extra request and works under every
   base path. Don't edit the data URL by hand: run
   crates/lumara-ui/assets/brand/make_brand.py, which rewrites it here and in
@@ -38,13 +39,16 @@
             /* Portrait phones: cover would cut the wordmark off, so the art is sized
                to the width (the wordmark is about half the art's width, so 150% keeps
                it inside the screen) and a gradient fades its top and bottom edges
-               into the splash colour, hiding where the corner shapes end. */
+               into the splash colour, hiding where the corner shapes end. The art is
+               then exactly as tall as the screen is wide, and the logo sits between
+               the gradient's clear stops. */
             @media (max-aspect-ratio: 1/1) {
                 #lm-boot { background-size: 150% auto; }
-                #lm-boot::before {
-                    content: "";
-                    position: absolute; top: 0; right: 0; bottom: 0; left: 0;
-                    background: linear-gradient(#0a0d0b 30%, rgba(10, 13, 11, 0) 42%, rgba(10, 13, 11, 0) 58%, #0a0d0b 70%);
+                #lm-boot::after {
+                    content: ""; z-index: 1;
+                    position: absolute; right: 0; left: 0;
+                    top: calc(50% - 50vw - 1px); height: calc(100vw + 2px);
+                    background: linear-gradient(#0a0d0b, rgba(10, 13, 11, 0) 19%, rgba(10, 13, 11, 0) 78%, #0a0d0b);
                 }
             }
             @media (prefers-reduced-motion: reduce) { #lm-boot { transition: none; } }

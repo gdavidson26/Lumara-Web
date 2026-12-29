@@ -5,6 +5,54 @@ All notable changes to Lumara Web are documented here. Entries are generated at 
 highlights from `UNRELEASED.md`. Versions follow [Semantic Versioning](https://semver.org) and
 are tagged `web-v<version>`.
 
+## 1.1.0 (2026-12-29)
+
+### Features
+
+- **Languages:** Choose the audio and subtitle languages you prefer, and when subtitles show: always, only for films in another language, only forced ones, or never.
+- **Two languages:** Show a second set of subtitles above the first or at the top of the picture. Pick a language in Settings > Subtitles, or choose a track while watching.
+- **Subtitle timing:** When subtitles come too early or too late, move them a quarter of a second at a time from the player's Subtitles menu.
+- **Find subtitles:** If your account may manage subtitles, the player can search for ones the film doesn't have. Your server downloads them.
+- **HDR subtitles:** Give subtitles over HDR pictures their own color and background, or dim them.
+- **Playback info:** For the picture and the sound it says whether you get the original or what the server converts it to, each with its bitrate. It can also show dropped frames and connection speed, and stay in the corner while you watch.
+- **Skipping:** Choose what happens to intros, recaps and credits separately: a button, skip by itself, or nothing. Skipping back can use a different step than skipping forward.
+- **Sleep timer:** The player can pause after 15 to 90 minutes, or stop at the end of the film or episode.
+- **Still watching?:** After five episodes in a row without a button press, Lumara asks before it plays another. Change the number or turn it off in Settings > Playback.
+- **Up next:** Choose when the next episode is offered: at the credits, or 15 to 90 seconds before the end.
+- **Navigation:** The top bar shows icons that open up with their name, and a Library entry lists all your libraries. Choose which places it shows, and their order, in Settings > Navigation.
+- **Random:** A button in the top bar suggests a film or show you haven't watched, and plays it if you like it.
+- **Updates:** Notifications tell you when Lumara was updated or a newer version is out, and open its patch notes inside Lumara.
+- **Accent color:** Pick from 15 colors, eight of them new, including pink, rose, red, teal and lime.
+- **Profiles:** Hide people from "Who's watching?" on one device, and show them again whenever you like.
+- **Clock:** Choose a 12-hour or 24-hour clock, or follow your device.
+
+### Improvements
+
+- **Sign in:** Signing in has its own full screen. Lumara remembers your servers and shows everyone's picture, and only then asks for a password if the account needs one.
+- **Home banner:** Titles fade smoothly from one to the next, and the banner waits for the next picture instead of jumping to it.
+- **Home and title pages:** The artwork fills the top of the screen, behind the navigation bar. Title pages start with what helps you choose; genres, scores and file details are in an About section further down.
+- **Shows:** The main button on a show's page and on the Home banner plays the episode you're up to, and the page opens on its season.
+- **Search:** Before you type anything, Search lists your genres to browse.
+- **Sound:** When a film has the same language in a format your device plays, Lumara picks that one instead of having the server convert the other. You can turn this off in Settings > Playback.
+- **Audio and subtitles:** Tracks are listed by language, with the format and notes such as "Hearing impaired" underneath, instead of the file's own long names.
+- **Seeking:** Quick presses and a held key are added up into one jump. Before, every press reloaded a converted film.
+- **Player:** The controls show when the title will end, and its artwork stands in while it opens. Episodes late in a long series start sooner.
+- **Posters:** The quality tag (4K, 1080p and so on) and the watched mark use your accent color, so they're easy to spot.
+- **Title pages:** They no longer list the streaming services that have a title: you already have it.
+
+### Fixes
+
+- **Audio tracks:** Choosing another track, such as another language or a commentary, now plays that track. Before, the film could reload with the same sound.
+- **Going back:** Back returns to the poster you opened, with the library, search or season you were in, instead of the top of the page.
+- **Playback:** Leaving a film before it starts also stops the server from repackaging it in the background.
+- **Loading:** Pages open right away after a title with many cast photos.
+- **Home banner:** Devices without live blur no longer show a second, shifted copy of the banner's picture behind it.
+- **Light theme:** White title logos are readable, and the player's menus can be read.
+- **Phones:** Libraries no longer slide sideways, sliders have a line of their own, and dialogs open over the whole screen.
+- **Requests:** Declining, withdrawing or removing a request asks first, so one press too many can't turn one down.
+- **Cast and crew:** Someone with several jobs on a film is listed once, with all of them.
+- **Title logos:** A title whose logo is missing on the server shows its name instead of a broken picture.
+
 ## 1.0.1 (2026-12-27)
 
 ### Fixes

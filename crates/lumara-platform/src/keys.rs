@@ -30,11 +30,15 @@ export function lm_bridge_body_keys(selector) {
     if (!root) return;
     e.preventDefault();
     root.focus({ preventScroll: true });
-    root.dispatchEvent(new KeyboardEvent('keydown', {
+    const again = new KeyboardEvent('keydown', {
       key: e.key, code: e.code, location: e.location, repeat: e.repeat,
       shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey,
       bubbles: true, cancelable: true,
-    }));
+    });
+    // A new event always has key code 0, and that code is all some TV remote
+    // buttons have: LG's Back can be named "Unidentified" with code 461.
+    Object.defineProperty(again, 'keyCode', { get: () => e.keyCode });
+    root.dispatchEvent(again);
   });
 }
 "#)]

@@ -32,6 +32,14 @@ pub fn Focusable(
     #[props(default)] onkey: Option<Callback<String, bool>>,
     #[props(default)] onfocus: Option<EventHandler<()>>,
     #[props(default)] tooltip: Option<String>,
+    /// Pointing at it selects it. Off for something the pointer crosses on its
+    /// way to something else, where the arrows would then do another thing.
+    #[props(default = true)]
+    hover: bool,
+    /// For something that opens a menu: whether that menu is open. Screen
+    /// readers then say so. Leave unset for everything else.
+    #[props(default)]
+    menu_open: Option<bool>,
     /// Opens the element's actions: right-click, a long press on touch
     /// screens (browsers report it as a context menu), or the Menu key.
     #[props(default)]
@@ -50,6 +58,7 @@ pub fn Focusable(
     let f4 = focus.clone();
     let hover_id = id.clone();
     let leave_id = id.clone();
+    let press_id = id.clone();
 
     let aria = current_attr(&role, current, pressed);
     rsx! {
@@ -66,6 +75,8 @@ pub fn Focusable(
             "aria-selected": aria.selected,
             "aria-current": aria.current,
             "aria-pressed": aria.pressed,
+            "aria-haspopup": menu_open.map(|_| "menu"),
+            "aria-expanded": menu_open.map(|open| if open { "true" } else { "false" }),
             "data-tooltip": tooltip,
             onmounted: move |evt: MountedEvent| {
                 focus.register(reg_id.clone(), group.clone(), evt.data(), false);
@@ -80,7 +91,7 @@ pub fn Focusable(
             // when the pointer actually moves (see `pointer_moved`).
             onmousemove: move |evt: MouseEvent| {
                 let p = evt.screen_coordinates();
-                if f3.pointer_moved(p.x, p.y) && f3.current().as_deref() != Some(hover_id.as_str()) {
+                if f3.pointer_moved(p.x, p.y) && hover && !f3.has_focus(&hover_id) {
                     f3.focus(&hover_id);
                 }
             },
@@ -110,6 +121,8 @@ pub fn Focusable(
                 {
                     evt.prevent_default();
                     evt.stop_propagation();
+                    // A remote's OK gives no feedback of its own.
+                    lumara_platform::glide::press(&press_id);
                     h.call(());
                 }
                 if key == "ContextMenu"

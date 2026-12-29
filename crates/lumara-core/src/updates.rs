@@ -51,6 +51,13 @@ pub enum Channel {
     NotYet,
 }
 
+impl Channel {
+    /// Whether this app can find out about a newer version itself.
+    pub fn can_check(self) -> bool {
+        matches!(self, Channel::PluginCatalogue | Channel::GitHub(_))
+    }
+}
+
 /// The release repository of each sideloadable app. `None` until it's
 /// created, which happens only when that app's first release is ready (never
 /// ahead of time); fill it in then, in the format of [`PLUGIN_REPO`].
@@ -98,6 +105,11 @@ pub struct PluginUpdate {
     /// When the server last read the catalogue, ISO 8601 UTC.
     #[serde(default)]
     pub checked_utc: Option<String>,
+    /// What the newest version changes, from the catalogue. Text by whoever
+    /// runs the repository: read it with [`crate::patch_notes`], never as HTML.
+    /// Plugins up to 1.2 don't send it.
+    #[serde(default)]
+    pub notes: Option<String>,
 }
 
 impl PluginUpdate {
@@ -120,7 +132,12 @@ pub struct Release {
     pub version: String,
     /// The release page on GitHub, checked to belong to the repository.
     pub page: String,
+    /// The release's text, which holds its patch notes.
+    pub notes: String,
 }
+
+/// Most of a release's text that's kept. Ours are a page or two.
+const NOTES_MAX: usize = 20_000;
 
 #[derive(Deserialize)]
 struct ReleaseDto {
@@ -128,6 +145,8 @@ struct ReleaseDto {
     tag_name: String,
     #[serde(default)]
     html_url: String,
+    #[serde(default)]
+    body: Option<String>,
     #[serde(default)]
     draft: bool,
     #[serde(default)]
@@ -151,6 +170,7 @@ pub fn parse_release(json: &str, repo: &str) -> CoreResult<Release> {
     Ok(Release {
         version,
         page: r.html_url,
+        notes: r.body.unwrap_or_default().chars().take(NOTES_MAX).collect(),
     })
 }
 
@@ -173,6 +193,7 @@ mod tests {
             assert_eq!(channel(p, Distribution::Store), Channel::Store);
             // No release repository exists yet for any app but the plugin.
             assert_eq!(channel(p, Distribution::Sideloaded), Channel::NotYet);
+            assert!(!Channel::NotYet.can_check());
         }
         assert_eq!(
             channel(Platform::FireTvVega, Distribution::Sideloaded),
@@ -197,9 +218,10 @@ mod tests {
     #[test]
     fn releases_are_checked_before_use() {
         let repo = "gdavidson26/Lumara-WebOS";
-        let ok = r#"{"tag_name":"v1.2.0","html_url":"https://github.com/gdavidson26/Lumara-WebOS/releases/tag/v1.2.0","draft":false,"prerelease":false}"#;
+        let ok = r#"{"tag_name":"v1.2.0","html_url":"https://github.com/gdavidson26/Lumara-WebOS/releases/tag/v1.2.0","draft":false,"prerelease":false,"body":"Notes.\n\n- One."}"#;
         let r = parse_release(ok, repo).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(r.version, "1.2.0");
+        assert!(r.notes.ends_with("- One."));
         for bad in [
             // A link to somewhere else.
             r#"{"tag_name":"v1.2.0","html_url":"https://evil.example/releases/"}"#,

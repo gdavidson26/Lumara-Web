@@ -68,7 +68,7 @@ mod enabled {
                 table {
                     tr { td { "platform" } td { "{platform.id()}" } }
                     tr { td { "chromium" } td { "{device.engine.as_ref().and_then(|e| e.chromium_major).map(|v| v.to_string()).unwrap_or_else(|| \"n/a\".into())}" } }
-                    tr { td { "glass" } td { "auto {state.auto_tier.read().attr()} · using {appearance.tier.attr()}" } }
+                    tr { td { "glass" } td { "auto {state.automatic_glass().attr()} · using {appearance.tier.attr()}" } }
                     tr { td { "motion" } td { "{state.perf.read():?} · {state.motion_tier().attr()} · step-downs {state.motion_step_downs.read()}" } }
                     tr { td { "caps" } td { "{caps:?}" } }
                 }

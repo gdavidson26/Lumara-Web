@@ -10,7 +10,6 @@
 //! A missing key renders as "[missing text]", which is ugly on purpose so it
 //! gets noticed; unit tests check every settings and row key is present.
 
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 mod accounts;
@@ -31,6 +30,7 @@ mod settings;
 mod settings_sync;
 mod taste;
 mod updates;
+mod viewing;
 
 /// Every English catalog, one file per area of the app. Each file's header says
 /// what it covers; keep a new string next to the others on its screen.
@@ -51,6 +51,7 @@ const CATALOGS: &[&[(&str, &str)]] = &[
     updates::EN,
     kids::EN,
     notices::EN,
+    viewing::EN,
 ];
 
 /// Every `(key, text)` pair, in catalog order.
@@ -61,20 +62,59 @@ fn entries() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
 /// The catalog as a map, built on first use. A screen looks up dozens of keys
 /// per render; searching ~2,000 entries in order for each one is wasted work
 /// on a 2020 TV. Keys are unique (tested), so the first entry wins either way.
-fn index() -> &'static HashMap<&'static str, &'static str> {
-    static INDEX: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut map = HashMap::new();
-        for (k, v) in entries() {
-            map.entry(*k).or_insert(*v);
+///
+/// Not a `HashMap`: this is built at every start, and std's hash works in 64
+/// bits, which LG TVs have to emulate because they run Lumara as JavaScript.
+/// The keys are ours, so nobody can pick ones that collide on purpose.
+struct Index {
+    /// Entries at their hash, or in the next free place after it. The length
+    /// is a power of two and at least twice the number of entries.
+    slots: Vec<Option<&'static (&'static str, &'static str)>>,
+}
+
+impl Index {
+    fn new() -> Self {
+        let size = (entries().count() * 2).next_power_of_two();
+        let mut index = Index {
+            slots: vec![None; size],
+        };
+        for entry in entries() {
+            let at = index.place(entry.0);
+            index.slots[at].get_or_insert(entry);
         }
-        map
+        index
+    }
+
+    /// Where `name` is, or the free place where it would go.
+    fn place(&self, name: &str) -> usize {
+        let last = self.slots.len() - 1;
+        let mut at = fnv1a(name) as usize & last;
+        while self.slots[at].is_some_and(|e| e.0 != name) {
+            at = (at + 1) & last;
+        }
+        at
+    }
+
+    fn get(&self, name: &str) -> Option<&'static str> {
+        self.slots[self.place(name)].map(|e| e.1)
+    }
+}
+
+/// 32-bit FNV-1a, <http://www.isthe.com/chongo/tech/comp/fnv/>.
+fn fnv1a(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
     })
+}
+
+fn index() -> &'static Index {
+    static INDEX: OnceLock<Index> = OnceLock::new();
+    INDEX.get_or_init(Index::new)
 }
 
 /// Looks up `key`. Returns "[missing text]" when the key doesn't exist.
 pub fn t(key: &str) -> &'static str {
-    let text = index().get(key).copied().unwrap_or("[missing text]");
+    let text = index().get(key).unwrap_or("[missing text]");
     // Dev builds only: the pseudo-language for clipping checks (see `pseudo`).
     #[cfg(feature = "devtools")]
     if pseudo::on() {
@@ -122,9 +162,18 @@ pub fn row_label(id: &str) -> &'static str {
     t(&format!("home.row.{id}"))
 }
 
+/// Label of an item in the ordered list setting `setting`: a row of Home or a
+/// place in the top bar.
+pub fn list_label(setting: &str, item: &str) -> &'static str {
+    match setting {
+        "navigation.places" => t(&format!("nav.{item}")),
+        _ => row_label(item),
+    }
+}
+
 /// Whether `key` exists in the catalog (used by tests and the dev panel).
 pub fn has(key: &str) -> bool {
-    index().contains_key(key)
+    index().get(key).is_some()
 }
 
 #[cfg(test)]
@@ -142,6 +191,16 @@ mod tests {
     use lumara_core::settings::{self, SettingKind};
 
     #[test]
+    fn the_index_finds_every_entry_and_nothing_else() {
+        for (name, text) in entries() {
+            assert_eq!(index().get(name), Some(*text), "{name}");
+        }
+        for name in ["", "home", "home.row.", "no.such.entry"] {
+            assert_eq!(index().get(name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn every_setting_has_label_help_and_option_text() {
         for d in settings::all() {
             assert!(has(d.label_key), "missing label {}", d.label_key);
@@ -153,12 +212,24 @@ mod tests {
             }
             if let SettingKind::OrderedList(items) = d.kind {
                 for it in items {
-                    assert!(has(&format!("home.row.{it}")), "missing row label {it}");
+                    let prefix = if d.id == "home.rows" {
+                        "home.row"
+                    } else {
+                        "nav"
+                    };
+                    assert!(
+                        has(&format!("{prefix}.{it}")),
+                        "missing label {prefix}.{it}"
+                    );
                 }
             }
         }
         for s in settings::Section::ALL {
             assert!(has(&format!("settings.section.{}", s.id())));
+            assert!(has(&format!("settings.section.{}.help", s.id())));
+            for g in settings::groups(s) {
+                assert!(has(g.label_key), "missing heading {}", g.label_key);
+            }
         }
     }
 

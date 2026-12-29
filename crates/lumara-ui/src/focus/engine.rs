@@ -78,7 +78,7 @@ pub enum Direction {
 }
 
 impl Direction {
-    fn is_horizontal(self) -> bool {
+    pub(super) fn is_horizontal(self) -> bool {
         matches!(self, Direction::Left | Direction::Right)
     }
 }

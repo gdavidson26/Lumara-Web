@@ -12,6 +12,7 @@
 //! these features instead of showing errors.
 
 pub mod cards;
+pub mod end_request;
 pub mod report;
 pub mod request_dialog;
 

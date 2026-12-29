@@ -56,11 +56,28 @@ impl TasteRowKind {
     }
 }
 
+/// Whether a personalised row's cards come one by one.
+///
+/// On a TV these rows are ready some seconds after Home is, often while the
+/// person is moving around. All sixty cards at once held a 2020 LG up for over
+/// two seconds. Coming back to Home finds the rows ready and gets them whole,
+/// or the card the person left from wouldn't be there yet.
+fn use_cards_arriving() -> bool {
+    let taste = use_taste();
+    let tv = use_app().platform().is_tv();
+    use_hook(|| tv && !taste.rows_ready())
+}
+
+/// How many places are held in view while "Recommended for you" loads.
+const HELD: usize = 6;
+
 /// The card's second line: why it was picked.
 fn reason_text(pick: &Pick) -> Option<String> {
     let r = pick.reason.as_ref()?;
     let key = match r.facet {
-        Facet::Genre => "taste.reason.genre",
+        // "You like Comedy" under half the row says nothing about the title;
+        // its year does more.
+        Facet::Genre => return None,
         Facet::Tag => "taste.reason.tag",
         Facet::Person => "taste.reason.person",
         Facet::Studio => "taste.reason.studio",
@@ -76,10 +93,12 @@ pub fn TasteRow(kind: TasteRowKind) -> Element {
     let taste = use_taste();
     let companion = use_companion();
     let on = enabled(&state);
+    let arriving = use_cards_arriving();
     // Fetch the candidates once per account (no-op after the first row).
     use_effect(move || {
         if enabled(&state) && *taste.loaded.read() && !taste.profile.read().is_empty() {
             taste.ensure_pool();
+            taste.ensure_rows();
         }
     });
     if !on {
@@ -96,7 +115,7 @@ pub fn TasteRow(kind: TasteRowKind) -> Element {
         return if likely {
             rsx! {
                 Row { id: row_id.clone(), title: row_label(kind.id()).to_string(),
-                    for i in 0..6 { PlaceholderCard { key: "{i}", id: format!("{row_id}-ph-{i}"), group: row_id.clone(), style } }
+                    for i in 0..HELD { PlaceholderCard { key: "{i}", id: format!("{row_id}-ph-{i}"), group: row_id.clone(), style, plain: arriving } }
                 }
             }
         } else {
@@ -135,8 +154,10 @@ pub fn TasteRow(kind: TasteRowKind) -> Element {
     }
     rsx! {
         Row { id: row_id.clone(), title,
-            for (item, sub) in cards {
-                MediaCard { key: "{item.id}", item: item.clone(), style, group: row_id.clone(), sub_text: sub }
+            for (i, (item, sub)) in cards.into_iter().enumerate() {
+                crate::pace::Arriving { key: "{item.id}", now: !arriving, held: (i < HELD).then_some(style),
+                    MediaCard { item: item.clone(), style, group: row_id.clone(), sub_text: sub }
+                }
             }
         }
     }
@@ -174,10 +195,8 @@ mod tests {
                 label: label.into(),
             }),
         };
-        assert_eq!(
-            reason_text(&pick(Facet::Genre, "Drama")).as_deref(),
-            Some("You like Drama")
-        );
+        // The same few genres would repeat along the whole row.
+        assert_eq!(reason_text(&pick(Facet::Genre, "Drama")), None);
         assert_eq!(
             reason_text(&pick(Facet::Person, "Jane Doe")).as_deref(),
             Some("With Jane Doe")
