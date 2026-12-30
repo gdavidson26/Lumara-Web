@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/thumb.png" alt="Lumara Web" width="640"></p>
+
 # Lumara Web
 
 Lumara Web is a web app for your Jellyfin library: films, shows, music and live TV, with direct
