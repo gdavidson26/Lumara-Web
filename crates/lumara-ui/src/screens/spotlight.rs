@@ -319,6 +319,7 @@ pub fn Spotlight(count: usize, interval: u64, mix: String) -> Element {
                             let id = slide.id.clone();
                             rsx! {
                                 div { key: "{slide.id}", class: "lm-hero-layer", "data-state": state,
+                                    "data-scene": if state == "active" { "{slide.id}" },
                                     Artwork {
                                         src: art,
                                         blurhash: hash,
@@ -362,6 +363,7 @@ pub fn Spotlight(count: usize, interval: u64, mix: String) -> Element {
                     Button { id: "hero-details", group: "hero".to_string(), label: t("home.more_info").to_string(),
                         onactivate: move |_| {
                             let i = (*index.peek()).min(open_list.len() - 1);
+                            crate::scene::open_from_button();
                             nav.push(Route::Details { id: open_list[i].id.clone() });
                         } }
                 }
@@ -391,7 +393,7 @@ pub fn Spotlight(count: usize, interval: u64, mix: String) -> Element {
 /// A film stopped halfway: Play goes on from there, and says so. (What a show
 /// goes on with is only known once it's asked for.)
 fn resumes(item: &MediaItem) -> bool {
-    !item.user.played && item.user.resume_seconds.is_some_and(|s| s > 0)
+    item.user.resume_point().is_some()
 }
 
 #[cfg(test)]

@@ -76,7 +76,10 @@ impl PlayQueue {
             return;
         }
         let start = crate::viewing::resume_from(&consume_context::<AppState>(), start);
-        navigator().push(Route::Player { id: item.id, start });
+        let (nav, id) = (navigator(), item.id.clone());
+        crate::scene::lights_down(&item, move || {
+            nav.push(Route::Player { id, start });
+        });
     }
 
     /// Plays a film or episode from its saved place, or a show's next episode.
@@ -94,8 +97,8 @@ impl PlayQueue {
         if !item.kind.is_playable() {
             return false;
         }
-        let at = item.user.resume_seconds.filter(|_| !item.user.played);
-        self.play_item(item, at.unwrap_or(0));
+        let at = item.user.resume_point().unwrap_or(0);
+        self.play_item(item, at);
         true
     }
 
@@ -111,8 +114,11 @@ impl PlayQueue {
             }
             return;
         }
+        let (nav, first) = (navigator(), items[index].clone());
         self.queue.set(Some(Queue { items, index }));
-        navigator().push(Route::Player { id, start: 0 });
+        crate::scene::lights_down(&first, move || {
+            nav.push(Route::Player { id, start: 0 });
+        });
     }
 
     /// Remembers the version (media source) to play for `item_id`.

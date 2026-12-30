@@ -169,6 +169,7 @@ pub fn App() -> Element {
     // routing breaks, and there's no browser URL bar or back button anyway.
     // Back is driven by the remote (see `Shell`).
     use_hook(|| provide_history_context(Rc::new(MemoryHistory::with_initial_path("/"))));
+    crate::scene::use_scenes();
     let state = use_context_provider(AppState::init);
     // Automatic theme, reduced motion and contrast follow the system live.
     // Only those preference fields are refreshed: the layout form and
@@ -651,13 +652,28 @@ fn Shell() -> Element {
                     });
                     return;
                 }
-                // The remote's play/pause key controls the music anywhere
-                // outside the full-screen player (which handles it itself).
-                if k == RemoteKey::PlayPause {
+                // The remote's media buttons control the music anywhere
+                // outside the full-screen player (which handles them itself).
+                if matches!(
+                    k,
+                    RemoteKey::PlayPause
+                        | RemoteKey::Play
+                        | RemoteKey::Pause
+                        | RemoteKey::Stop
+                        | RemoteKey::Rewind
+                        | RemoteKey::FastForward
+                ) {
                     let music = consume_context::<crate::music::MusicPlayer>();
                     if music.active() {
                         evt.prevent_default();
-                        music.toggle();
+                        match k {
+                            RemoteKey::Play => music.resume(),
+                            RemoteKey::Pause => music.pause(),
+                            RemoteKey::Stop => music.stop(),
+                            RemoteKey::Rewind => music.previous(),
+                            RemoteKey::FastForward => music.next(),
+                            _ => music.toggle(),
+                        }
                     }
                     return;
                 }
@@ -680,6 +696,7 @@ fn Shell() -> Element {
                 }
                 if k == RemoteKey::Back {
                     evt.prevent_default();
+                    lumara_platform::scene::clear();
                     if nav.can_go_back() {
                         focus.go_back();
                     } else if !entry && !matches!(current_route(), Route::Home {}) {

@@ -5,6 +5,41 @@ All notable changes to Lumara for LG webOS are documented here. Entries are gene
 highlights from `UNRELEASED.md`. Versions follow [Semantic Versioning](https://semver.org) and
 are tagged `webos-v<version>`.
 
+## 1.0.2 (2026-12-30)
+
+### Features
+
+- **Slow connections:** When your connection can't keep up with a video, Lumara says how fast it is and offers a Lower quality button, instead of a loading circle that never ends. The original stays the default.
+- **Player:** 4K, HDR10, Dolby Vision, Dolby Atmos and DTS:X badges sit beside the title and say what you're really getting, so a Dolby Vision film your TV shows in HDR10 says HDR10. Settings can turn them off.
+- **Player:** When a film or episode starts, its age rating (PG-13, TV-MA and so on) slides into the corner for a few seconds. Settings can turn it off.
+
+### Improvements
+
+- **Pressing Play:** The title goes straight to the top corner, where the player shows it, instead of stopping in the middle first.
+- **Requests:** An approved request says "Requested", with a film's cinema and digital release dates or a show's next episode under it. The dates need Companion plugin 1.4.0 on your server.
+
+### Fixes
+
+- **Remote:** Play now only plays and Pause only pauses, so pressing Play twice no longer stops the film. Stop, Rewind and Fast forward work too, on remotes that have them.
+- **Playback:** When the server or the network drops out during a film, Lumara says so and carries on from the same place once it's back. It used to say the file might be damaged.
+- **Resume:** A film or episode you've already watched and are watching again now offers Resume, where it only offered Play before.
+- **Playback:** Leaving a film the server is converting takes half a second at most, down from almost two.
+- **Subtitles:** They step aside while you look for a spot on the timeline, so the time no longer covers them.
+- **Home:** The clock and your name stay readable over bright artwork, and letters like g and y in the banner's title are no longer cut off.
+
+## 1.0.1 (2026-12-29)
+
+### Improvements
+
+- **Random:** Pick again slides the next title in once its poster is ready, and never suggests the same title twice in a row. The dialog and its buttons no longer jump around while it picks.
+- **Opening a title:** The poster you choose comes toward you and melts into its page, where the picture and the words follow.
+- **Pressing Play:** The page's picture dims like a cinema and the title moves to the middle while the film opens, instead of the screen going black first.
+
+### Fixes
+
+- **Updates:** "Check for updates" in Settings, About now finds new versions of the LG app. In 1.0.0 it always said there was no public release yet.
+- **Screen saver:** Changing from one title to the next is now a smooth fade. The picture used to flash and the name disappeared at once. It also no longer stays black when the server misses its first request for titles.
+
 ## 1.0.0 (2026-12-29)
 
 ### Features

@@ -18,14 +18,19 @@ mod controls;
 mod ctl;
 mod extras;
 mod find_subs;
+mod formats;
 mod jump;
 mod lanes;
 pub mod live;
 mod opening;
+mod rating;
 pub mod session;
+mod slow;
 mod stats;
 mod styled;
 pub mod subtitles;
+
+pub(crate) use controls::titles;
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -49,6 +54,7 @@ use crate::viewing::Sleep;
 use lumara_core::health::Reach;
 use opening::Opening;
 use session::{Failure, Prepared, Tracks};
+use slow::{Patience, SlowLine};
 use subtitles::{Cue, SubtitleOverlay};
 
 use ctl::start_volume;
@@ -106,6 +112,10 @@ pub(crate) fn libraries() -> PlayerLibraries {
 const REPORT_EVERY: u32 = 10;
 /// Seconds without progress before a direct play is retried as a stream.
 const STALL_SECONDS: u32 = 10;
+/// Seconds in a row the film has to move before the message about a slow
+/// connection goes away by itself. A line that is nearly fast enough lets a
+/// second through now and then.
+const MOVING_AGAIN: u32 = 4;
 /// Subtitles usually arrive at once; only say they're loading after this.
 const SUBS_SLOW: Duration = Duration::from_millis(1500);
 /// How long the notes about loading subtitles stay up: a sentence to read.
@@ -121,6 +131,7 @@ pub fn Player(id: String, start: u64) -> Element {
     let focus = use_focus();
     use_hook(|| focus.playing(true));
     use_drop(move || focus.playing(false));
+    use_context_provider(|| Lowered(Signal::new(None)));
     rsx! {
         for key in [id] {
             PlayerScreen { key: "{key}", id: key.clone(), start }
@@ -128,9 +139,16 @@ pub fn Player(id: String, start: u64) -> Element {
     }
 }
 
+/// The quality the viewer asked for on a slow connection. Kept here, so the
+/// next episode doesn't have to get stuck first.
+#[derive(Clone, Copy)]
+struct Lowered(Signal<Option<u64>>);
+
 #[component]
 fn PlayerScreen(id: String, start: u64) -> Element {
     let conn = use_connection();
+    // The page Play was pressed on, to dim until the film moves.
+    let lights = use_hook(|| crate::scene::take_lights(&id));
     // Move the play queue on (or drop it) now that this title is playing.
     let queue = crate::queue::use_play_queue();
     let arrive_id = id.clone();
@@ -165,6 +183,7 @@ fn PlayerScreen(id: String, start: u64) -> Element {
             .unwrap_or(100)
     });
     let never_convert_video = prefs.never_transcode_video;
+    let prefs_cap = prefs.max_bitrate;
     let steps = use_hook(|| session::seek_steps(&app));
     let skip = use_hook(|| session::SkipRules::from_settings(&app));
     // When to offer the next episode, in seconds before the end; `None` goes
@@ -183,6 +202,7 @@ fn PlayerScreen(id: String, start: u64) -> Element {
     // On touch screens a tap shows or hides the controls instead of pausing.
     let touch = use_hook(|| app.form() == crate::form::FormFactor::Touch);
 
+    let Lowered(mut lowered) = use_context::<Lowered>();
     let ctl = use_context_provider(|| Ctl {
         video: Signal::new(None),
         prepared: Signal::new(None),
@@ -198,7 +218,10 @@ fn PlayerScreen(id: String, start: u64) -> Element {
         lanes: Signal::new(lanes::Lanes::default()),
         activity: Signal::new(0),
         menu: Signal::new(None),
-        tracks: Signal::new(Tracks::default()),
+        tracks: Signal::new(Tracks {
+            limit: *lowered.peek(),
+            ..Default::default()
+        }),
         subtitle: Signal::new(None),
         audio: Signal::new(None),
         resume_at: Signal::new(start as f64),
@@ -392,20 +415,157 @@ fn PlayerScreen(id: String, start: u64) -> Element {
         });
     });
 
+    // The connection can't keep up with the video (see `slow`).
+    let mut slow = use_signal(|| None::<SlowLine>);
+    let mut patience = use_hook(|| CopyValue::new(Patience::new()));
+    let mut looking = use_hook(|| CopyValue::new(false));
+
+    // Times the line and says so when it's what holds the film up. `false`
+    // when it isn't, or when it can't be told.
+    let line_is_slow = move || async move {
+        let turn = *load_turn.peek();
+        let source = match prepared.peek().as_ref() {
+            Some(Ok(p)) if p.source.video().is_some() => p.source.bitrate,
+            _ => return false,
+        };
+        let Some(server) = conn.server() else {
+            return false;
+        };
+        if *looking.peek() {
+            // Already being looked at: the same answer will do.
+            while *looking.peek() {
+                crate::time::sleep(Duration::from_millis(200)).await;
+            }
+            return slow.peek().is_some();
+        }
+        looking.set(true);
+        let measured = slow::measure(server.as_ref()).await;
+        looking.set(false);
+        let needs = slow::needed(source, prefs_cap, ctl.tracks.peek().limit);
+        let Some(line) = measured.and_then(|m| SlowLine::found(m, needs)) else {
+            return false;
+        };
+        // Something else came first: another stream, a hidden app, an error.
+        if *load_turn.peek() == turn && !*away.peek() && error.peek().is_none() {
+            slow.set(Some(line));
+        }
+        true
+    };
+
     // The server went out of reach: pause instead of running out of buffer
     // mid-scene, and carry on by itself when it's back (crate::fault).
     let health = crate::fault::use_health();
     let mut paused_for_net = use_signal(|| false);
+    // The stream broke because the server was gone: a card says so until it's
+    // back. A TV's own player reports that as a file it can't decode.
+    let mut lost = use_signal(|| false);
+    // The server was gone at some point since this stream was loaded, so an
+    // error soon after it's back is still the broken connection.
+    let mut outage = use_hook(|| CopyValue::new(false));
+
+    // Remembers the place in a stream that broke.
+    let mut keep_place = move || {
+        let live = matches!(prepared.peek().as_ref(), Some(Ok(p)) if live::is_live(p));
+        let playing = *started.peek();
+        let mut resume_at = ctl.resume_at;
+        let begin = *resume_at.peek();
+        resume_at.set(away::continue_at(playing, *position.peek(), begin, live));
+        started.set(false);
+        if playing {
+            kept_open.set(true);
+        }
+    };
+    // Loads it again from there: the same file, or a new stream when the
+    // server was making one.
+    let mut pick_up = move || {
+        let Some(Ok(p)) = prepared.peek().clone() else {
+            return;
+        };
+        outage.set(false);
+        paused_for_net.set(false);
+        lost.set(false);
+        if away::pause_for(p.plan.rung, live::is_live(&p)) == away::Pause::Keep {
+            *load_again.write() += 1;
+            return;
+        }
+        report(ProgressEvent::Stopped);
+        kept_open.set(false);
+        if let Some(server) = conn.server() {
+            let session = p.play_session_id.clone();
+            dioxus::core::spawn_forever(async move {
+                let _ = server.stop_encoding(&session).await;
+            });
+        }
+        *prepare_again.write() += 1;
+    };
+    // A smaller stream, from the same place. The old one is let go of first,
+    // or it would take the line the new one needs.
+    let lower_quality = move |limit: u64| {
+        slow.set(None);
+        patience.write().lowered();
+        keep_place();
+        *load_turn.write() += 1;
+        waiting.set(true);
+        opening.set(Opening::Asked);
+        if let Some(v) = video.peek().as_ref() {
+            v.unload();
+        }
+        if let (Some(server), Some(Ok(p))) = (conn.server(), prepared.peek().as_ref())
+            && p.plan.rung != Rung::DirectPlay
+        {
+            let session = p.play_session_id.clone();
+            dioxus::core::spawn_forever(async move {
+                let _ = server.stop_encoding(&session).await;
+            });
+        }
+        lowered.set(Some(limit));
+        ctl.lower_quality(limit);
+    };
+    // The stream stopped with `message`, or just stands still (`None`). First
+    // the server is asked whether it's there: only when it is can the film be
+    // to blame, and only then do a converted stream or an error help.
+    let mut failed = move |message: Option<String>| {
+        let turn = *load_turn.peek();
+        waiting.set(true);
+        spawn(async move {
+            let there = health.still_answers().await;
+            if *load_turn.peek() != turn || *away.peek() {
+                return;
+            }
+            if !there {
+                keep_place();
+                paused_for_net.set(false);
+                waiting.set(false);
+                lost.set(true);
+            } else if *outage.peek() {
+                keep_place();
+                pick_up();
+            } else if message.is_none() && line_is_slow().await {
+                // Another stream of the same size would get stuck as well.
+            } else if *load_turn.peek() != turn {
+                // Asking about the line took a moment.
+            } else if ctl.fall_back_to_stream() {
+                started.set(false);
+            } else if message.is_some() {
+                error.set(message);
+            }
+        });
+    };
+
     use_effect(move || {
         let reach = *health.reach.read();
         let Some(v) = ctl.video.peek().clone() else {
             return;
         };
+        if reach == Reach::Unreachable {
+            outage.set(true);
+        }
         match reach {
             Reach::Unreachable if *started.peek() && !v.paused() => {
                 v.pause();
                 paused_for_net.set(true);
             }
+            Reach::Ok if *lost.peek() => pick_up(),
             Reach::Ok if *paused_for_net.peek() => {
                 paused_for_net.set(false);
                 spawn(async move {
@@ -451,9 +611,7 @@ fn PlayerScreen(id: String, start: u64) -> Element {
                 return;
             }
             if let Err(e) = loaded {
-                if !ctl.fall_back_to_stream() {
-                    error.set(Some(e));
-                }
+                failed(Some(e));
                 return;
             }
             // The file starts with the track the device likes. Not `p.audio`:
@@ -647,6 +805,7 @@ fn PlayerScreen(id: String, start: u64) -> Element {
     use_future(move || async move {
         let mut since = 0;
         let mut stuck = 0;
+        let mut moving = 0;
         let mut last = -1.0;
         loop {
             crate::time::sleep(Duration::from_secs(1)).await;
@@ -660,19 +819,47 @@ fn PlayerScreen(id: String, start: u64) -> Element {
                     ctl.flash_for(t("player.sleep.paused").to_string(), SUBS_NOTE);
                 }
             }
+            // Nothing on screen yet: waiting for the first picture.
+            let first = !*started.peek()
+                && matches!(prepared.peek().as_ref(), Some(Ok(_)))
+                && *waiting.peek()
+                && !(*lost.peek() || *away.peek() || *paused_for_net.peek())
+                && slow.peek().is_none()
+                && error.peek().is_none();
+            if first {
+                stuck = 0;
+                if patience.write().second(true) {
+                    spawn(async move {
+                        line_is_slow().await;
+                    });
+                }
+                continue;
+            }
             if !*started.peek() || *paused.peek() || *ended.peek() {
                 stuck = 0;
                 continue;
             }
             let now = video.peek().as_ref().map(|v| v.position()).unwrap_or(0.0);
-            if (now - last).abs() < 0.25 {
+            let still = (now - last).abs() < 0.25;
+            let worn = slow.peek().is_none() && patience.write().second(still);
+            if still {
                 stuck += 1;
-                if stuck >= STALL_SECONDS && ctl.fall_back_to_stream() {
-                    started.set(false);
-                    stuck = 0;
+                moving = 0;
+                if stuck == STALL_SECONDS && slow.peek().is_none() {
+                    failed(None);
+                } else if worn {
+                    // Many short stops: the film does play, so only the line
+                    // can be the reason.
+                    spawn(async move {
+                        line_is_slow().await;
+                    });
                 }
             } else {
                 stuck = 0;
+                moving += 1;
+                if moving == MOVING_AGAIN && slow.peek().is_some() {
+                    slow.set(None);
+                }
                 // Normal playback moves about a second per tick (more at
                 // higher speeds); bigger jumps are seeks and don't count.
                 let step = now - last;
@@ -722,8 +909,10 @@ fn PlayerScreen(id: String, start: u64) -> Element {
                 continue;
             }
             away.set(true);
+            slow.set(None);
             wait_for_play.set(true);
             paused_for_net.set(false);
+            lost.set(false);
             *load_turn.write() += 1;
             // The TV may have emptied the element already, which then says
             // 0:00: the last position it told us is the right one.
@@ -852,7 +1041,10 @@ fn PlayerScreen(id: String, start: u64) -> Element {
                     // back on (details, Home rows) reloads its resume point.
                     actions.changed();
                 });
-                for _ in 0..30 {
+                // Half a second at most: a server ending a conversion takes
+                // two, and a film that stays up that long after Back or Stop
+                // feels like a button press that got lost.
+                for _ in 0..10 {
                     if done.get() {
                         break;
                     }
@@ -1144,8 +1336,9 @@ fn PlayerScreen(id: String, start: u64) -> Element {
         let key = evt.key().to_string();
         let k = keys::map(&key, crate::app::key_code(&evt));
         viewing.attended();
-        // "Still watching?" has two buttons and nothing behind it to control.
-        if still_watching.peek().is_some() {
+        // "Still watching?" and the message about a slow connection have their
+        // buttons and nothing behind them to control.
+        if still_watching.peek().is_some() || slow.peek().is_some() {
             let dir = match k {
                 Some(RemoteKey::Back) => {
                     evt.prevent_default();
@@ -1243,6 +1436,28 @@ fn PlayerScreen(id: String, start: u64) -> Element {
                 ctl.toggle_play();
                 ctl.poke();
             }
+            // Separate buttons say what they want, so pressing Play twice
+            // doesn't pause. Either way the controls show where the film is.
+            RemoteKey::Play | RemoteKey::Pause => {
+                evt.prevent_default();
+                if *paused.peek() == (k == RemoteKey::Play) {
+                    ctl.toggle_play();
+                }
+                ctl.poke();
+            }
+            RemoteKey::Stop => {
+                evt.prevent_default();
+                exit();
+            }
+            RemoteKey::Rewind | RemoteKey::FastForward => {
+                evt.prevent_default();
+                ctl.jump(if k == RemoteKey::FastForward {
+                    steps.forward
+                } else {
+                    -steps.back
+                });
+                ctl.poke();
+            }
             // Right with the controls hidden: a tap jumps forward on release,
             // holding it plays at double speed (extras::Hold).
             RemoteKey::Right if !showing && speeds => {
@@ -1330,6 +1545,8 @@ fn PlayerScreen(id: String, start: u64) -> Element {
         }
     };
 
+    // The time (or picture) over the scrub bar stands where subtitles do.
+    let peeking = use_memo(move || ctl.preview.read().is_some());
     let state = prepared.read().clone();
     let p_ok = match &state {
         Some(Ok(p)) => Some(p.clone()),
@@ -1379,6 +1596,7 @@ fn PlayerScreen(id: String, start: u64) -> Element {
             "data-pause-screen": if (ctl.pause_idle)() && paused() && still_watching().is_none() { "true" } else { "false" },
             "data-raised": if raised { "true" } else { "false" },
             "data-sub-dim": if dim { "true" } else { "false" },
+            "data-peeking": if peeking() { "true" } else { "false" },
             style: "{look}",
             tabindex: "-1",
             onkeydown: keydown,
@@ -1526,14 +1744,20 @@ fn PlayerScreen(id: String, start: u64) -> Element {
                     // once we are, a lost video isn't a playback problem.
                     if *away.peek() { return; }
                     let msg = video.peek().as_ref().and_then(|v| v.error_message());
-                    if msg.is_some() && !ctl.fall_back_to_stream() { error.set(msg); }
+                    if msg.is_some() { failed(msg); }
                 },
             }
             // Dark until the film really moves, then the picture fades in.
             div { class: "lm-player-opening", "data-on": if opening.read().covers() { "true" } else { "false" }, "aria-hidden": "true",
+                "data-lit": if lights.is_some() && !opened_once() { "true" },
+                "data-named": if lights.as_ref().is_some_and(|l| l.name.is_some()) && !opened_once() { "true" },
                 ontransitionend: move |_| if !opening.peek().covers() { opened_once.set(true) },
-                if !opened_once() && let Some(p) = p_ok.as_ref() {
-                    controls::OpeningArt { item: p.item.clone() }
+                if !opened_once() {
+                    if let Some(lit) = lights.clone() {
+                        controls::LightsDown { lit }
+                    } else if let Some(p) = p_ok.as_ref() {
+                        controls::OpeningArt { item: p.item.clone() }
+                    }
                 }
             }
             // Music has no picture: show the cover, title and artist instead
@@ -1564,6 +1788,10 @@ fn PlayerScreen(id: String, start: u64) -> Element {
                     raised,
                 }
             }
+            rating::Rating {
+                item: p_ok.as_ref().filter(|p| !live::is_live(p)).map(|p| p.item.clone()),
+                opened: !opening.read().covers(),
+            }
             // The menus open in the same corner.
             if (viewing.stats)() && (ctl.menu)().is_none() && let Some(p) = p_ok.as_ref() {
                 stats::StatsCorner { prepared: p.clone() }
@@ -1583,9 +1811,18 @@ fn PlayerScreen(id: String, start: u64) -> Element {
                 (None, _) => rsx! { controls::Preparing {} },
                 (Some(Err(Failure::Refused(reasons))), _) => rsx! { controls::Refused { reasons: reasons.clone(), onback: move |_| exit() } },
                 (Some(Err(Failure::Message(m))), _) => rsx! { controls::Problem { message: m.clone(), onback: move |_| exit() } },
+                (Some(Ok(_)), _) if lost() => rsx! { controls::ServerLost { onback: move |_| exit() } },
                 (Some(Ok(p)), Some(e)) => rsx! { controls::Unplayable { prepared: p.clone(), detail: e.clone(),
                     can_convert: ctl.can_convert(never_convert_video),
                     onconvert: move |_| ctl.convert(), onback: move |_| exit() } },
+                (Some(Ok(_)), None) if slow().is_some() => rsx! {
+                    if let Some(line) = slow() {
+                        controls::TooSlow { line, never_convert: never_convert_video,
+                            onlower: lower_quality,
+                            onwait: move |_| { patience.write().keep_waiting(); slow.set(None); },
+                            onback: move |_| exit() }
+                    }
+                },
                 (Some(Ok(_)), None) if still_watching().is_some() => rsx! {
                     controls::StillWatching { played: still_watching().unwrap_or_default(), onstay: move |_| play_next(), onstop: move |_| exit() }
                 },

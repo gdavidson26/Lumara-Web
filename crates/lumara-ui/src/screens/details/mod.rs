@@ -87,6 +87,7 @@ fn DetailsScreen(id: String) -> Element {
         };
         async move { conn.server()?.next_in_show(&show?).await.ok().flatten() }
     });
+    let entrance = crate::scene::use_entrance(move || loader.read().is_some());
     use_initial_focus("details-primary");
     let health = crate::fault::use_health();
     let mut saving = use_signal(|| false);
@@ -109,7 +110,11 @@ fn DetailsScreen(id: String) -> Element {
     });
 
     let Some(loaded) = loader.read().clone() else {
-        return rsx! { crate::fault::screens::Loading { } };
+        // Behind the poster on its way in, a line that is only there for a
+        // moment would just flash.
+        return rsx! {
+            div { class: if entrance.is_some() { "lm-step-wait" }, crate::fault::screens::Loading { } }
+        };
     };
     let item = match loaded {
         Some(Ok(item)) => item,
@@ -162,10 +167,7 @@ fn DetailsScreen(id: String) -> Element {
     let meta = meta_line(&item);
     let is_series = item.kind == ItemKind::Series;
     let playable = item.kind.is_playable();
-    let resume = item
-        .user
-        .resume_seconds
-        .filter(|s| *s > 0 && !item.user.played);
+    let resume = item.user.resume_point();
     // Songs go to the background music player; see `PlayQueue::play_item`.
     let queue = consume_context::<crate::queue::PlayQueue>();
     let (play_item, start_item) = (item.clone(), item.clone());
@@ -243,8 +245,8 @@ fn DetailsScreen(id: String) -> Element {
     let removed_resume = plugin && companion.is_removed_from_resume(&item.id);
 
     rsx! {
-        section { class: "lm-details",
-            div { class: "lm-details-banner",
+        section { class: "lm-details", "data-step": entrance.map(crate::scene::Entrance::attr),
+            div { class: "lm-details-banner", "data-scene": "{item.id}",
                 Artwork { src: back, blurhash: back_hash, aspect: 16.0 / 9.0, alt: String::new(), class: "lm-spotlight-art".to_string() }
                 div { class: "lm-spotlight-shade" }
             }
@@ -412,7 +414,7 @@ fn NotFound() -> Element {
 
 /// "Play S1 E3", or "Resume S1 E3" for one stopped halfway.
 fn next_label(e: &MediaItem) -> String {
-    let started = e.user.resume_seconds.is_some_and(|s| s > 0) && !e.user.played;
+    let started = e.user.resume_point().is_some();
     let number = e.episode.as_ref().and_then(|x| x.season.zip(x.episode));
     match number {
         Some((s, n)) => t(if started {
